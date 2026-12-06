@@ -1,0 +1,15 @@
+model:
+  context_length: 128
+  vocab_size: 50257
+  num_layers: 6
+  d_model: 512
+  d_feedforward: 2048
+  num_heads: 8
+train:
+  run_name: context_128
+  num_steps: 20000
+  batch_size: 48
+  lr: 0.0004
+  seed: 1738
+  validate_freq: 100
+  warmup_pct: 0.05
