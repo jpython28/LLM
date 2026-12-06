@@ -9,7 +9,6 @@ import os
 from torch import nn
 from model import ScribeLM
 from data import WikiText103
-from tokenizers import Tokenizer
 from torch.utils.data import DataLoader
 from time import perf_counter
 from utils import model_summary
@@ -70,22 +69,26 @@ torch.manual_seed(seed)
 if torch.cuda.is_available():
     torch.cuda.manual_seed_all(seed)
 
-tokenizer = Tokenizer.from_pretrained("gpt2")
+if not os.path.exists("tokenizers"):
+    os.mkdir("tokenizers") 
 
 train_data = WikiText103(
                     split="train",
-                    tokenizer=tokenizer,
                     context_length=context_length,
+                    vocab_size=vocab_size,
+                    run_name=run_name
                     )
 validation_data = WikiText103(
                     split="validation",
-                    tokenizer=tokenizer,
                     context_length=context_length,
+                    vocab_size=vocab_size,
+                    run_name=run_name
                     )
 test_data = WikiText103(
                     split="test",
-                    tokenizer=tokenizer,
                     context_length=context_length,
+                    vocab_size=vocab_size,
+                    run_name=run_name
                     )
 
 
@@ -106,6 +109,7 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 print(f"Device: {device}")
 print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
+
 model = ScribeLM(context_length=context_length,
                 vocab_size=vocab_size,
                 n=num_layers,

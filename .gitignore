@@ -4,3 +4,4 @@ __pycache__/
 wandb/
 *.pt
 /data
+/tokenizers

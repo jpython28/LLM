@@ -1,4 +1,4 @@
 wandb:
-  enabled: true
+  enabled: false
   project: LLM
   entity: jschaller2028-personal

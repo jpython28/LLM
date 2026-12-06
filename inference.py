@@ -33,7 +33,7 @@ d_model = config["model"]["d_model"]
 d_feedforward = config["model"]["d_feedforward"]
 num_heads = config["model"]["num_heads"]
 
-tokenizer = Tokenizer.from_pretrained("gpt2")
+tokenizer = Tokenizer.from_file("tokenizers/test_tokenizer.json")
 
 device = "cpu"#"cuda" if torch.cuda.is_available() else "cpu"
 
