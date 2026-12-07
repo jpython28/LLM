@@ -57,10 +57,8 @@ class ScribeLM(nn.Module):
         self.embedding = nn.Embedding(self.vocab_size, self.d_model)
         #nn.init.xavier_uniform_(self.embedding.weight)
         
-        self.w_q = Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.h, self.d_model, self.d_k)))
-        self.w_k =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.h, self.d_model, self.d_k)))
-        self.w_v =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.h, self.d_model, self.d_v)))
-        self.w_o =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.h*self.d_v, self.d_model)))
+        self.w_qkv = Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_model, 3*self.h*self.d_k)))
+        self.w_o =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_model, self.d_model)))
         self.ff_1 =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_model, self.d_ff)))
         self.ff_2 =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_ff, self.d_model)))
         self.b_1 =  Parameter(torch.zeros((self.n, self.d_ff), requires_grad=True))
@@ -88,19 +86,18 @@ class ScribeLM(nn.Module):
         hidden_state = torch.add(hidden_state, self.positional_encodings[:seq_len])
 
         for layer_idx in range(self.n):
-            hidden_per_head = hidden_state.unsqueeze(1).repeat(1, self.h, 1, 1)
-            assert hidden_per_head.shape == (batch_size, self.h, seq_len, self.d_model)
-
-            q = hidden_per_head @ self.w_q[layer_idx, :, :, :].unsqueeze(0)
-            k = hidden_per_head @ self.w_k[layer_idx, :, :, :].unsqueeze(0)
-            v = hidden_per_head @ self.w_v[layer_idx, :, :, :].unsqueeze(0)
-            assert q.shape == (batch_size, self.h, seq_len, self.d_k)
+            assert hidden_state.shape == (batch_size, seq_len, self.d_model)
+            
+            qkv = hidden_state @ self.w_qkv[layer_idx, :, :]
+            assert qkv.shape == (batch_size, seq_len, 3*self.d_model)
+            q, k, v = torch.split(qkv, self.d_model, dim=-1)
+            q, k, v = q.view(batch_size, seq_len, self.h, self.d_k).transpose(-2, -3), k.view(batch_size, seq_len, self.h, self.d_k).transpose(-2, -3), v.view(batch_size, seq_len, self.h, self.d_k).transpose(-2, -3)
+            assert q.shape == (batch_size, self.h, seq_len, self.d_k) and k.shape == (batch_size, self.h, seq_len, self.d_k) and v.shape == (batch_size, self.h, seq_len, self.d_k)
             
             # Use causal mask to prevent later tokens from attending to ealier ones
             # Mask set to -inf because when passed through softmax -inf becomes 0
             # Divide q @ k.T by sqrt(d_k) to prevent very large dot products
             #attn_out = nn.functional.softmax(((q @ k.transpose(-1, -2))/math.sqrt(self.d_k)).masked_fill(self.attn_mask[:, :, :seq_len, :seq_len], -torch.inf), dim=-1) @ v
-            print("attention")
             attn_out = nn.functional.scaled_dot_product_attention(
                 query=q,
                 key=k,

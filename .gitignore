@@ -6,3 +6,4 @@ wandb/
 /data
 /tokenizers
 /models
+test_model.py
