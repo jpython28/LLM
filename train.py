@@ -118,6 +118,9 @@ model = ScribeLM(context_length=context_length,
                 h=num_heads,
                 )
 
+if not os.path.exists("models"):
+    os.mkdir("models")
+
 if args.model:
     with open(args.model, "rb") as f:
         loaded_state_dict = torch.load(f, map_location=device)
@@ -207,7 +210,7 @@ while total_steps < num_steps:
             model.train_loss = torch.tensor(train_loss, dtype=torch.float)
             if validation_loss < best_val_loss:
                 best_val_loss = validation_loss
-                torch.save(model.state_dict(), f"{run_name}_best_model.pt")
+                torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
             validation_ppl = math.exp(validation_loss)
             print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{"":^10}|{round(validation_loss, 5):^10}|{round(validation_ppl, 5):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|")
             run.log(
@@ -227,7 +230,7 @@ while total_steps < num_steps:
             break
 
 
-model.load_state_dict(torch.load(f"{run_name}_best_model.pt", map_location=device))
+model.load_state_dict(torch.load(f"models/{run_name}_best_model.pt", map_location=device))
 
 test_loss = evaluate(model=model,
                      dataloader=test_loader,
@@ -253,7 +256,7 @@ artifact = wandb.Artifact(
     },
 )
 
-artifact.add_file(f"{run_name}_best_model.pt")
+artifact.add_file(f"models/{run_name}_best_model.pt")
 run.log_artifact(artifact)
 
 run.finish()

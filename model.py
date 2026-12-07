@@ -99,7 +99,15 @@ class ScribeLM(nn.Module):
             # Use causal mask to prevent later tokens from attending to ealier ones
             # Mask set to -inf because when passed through softmax -inf becomes 0
             # Divide q @ k.T by sqrt(d_k) to prevent very large dot products
-            attn_out = nn.functional.softmax(((q @ k.transpose(-1, -2))/math.sqrt(self.d_k)).masked_fill(self.attn_mask[:, :, :seq_len, :seq_len], -torch.inf), dim=-1) @ v
+            #attn_out = nn.functional.softmax(((q @ k.transpose(-1, -2))/math.sqrt(self.d_k)).masked_fill(self.attn_mask[:, :, :seq_len, :seq_len], -torch.inf), dim=-1) @ v
+            print("attention")
+            attn_out = nn.functional.scaled_dot_product_attention(
+                query=q,
+                key=k,
+                value=v,
+                dropout_p=0.0,
+                is_causal=True,
+            )
             assert attn_out.shape == (batch_size, self.h, seq_len, self.d_v)
             
             attn_out = torch.reshape(attn_out.transpose(-2, -3), (batch_size, seq_len, -1))

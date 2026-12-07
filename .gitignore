@@ -5,3 +5,4 @@ wandb/
 *.pt
 /data
 /tokenizers
+/models
