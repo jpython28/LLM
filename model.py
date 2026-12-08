@@ -65,7 +65,9 @@ class ScribeLM(nn.Module):
         self.b_2 =  Parameter(torch.zeros((self.n, self.d_model), requires_grad=True))
         self.layernorm_1 = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(self.n)])
         self.layernorm_2 = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(self.n)])
-
+        
+        self.trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
+    
     def forward(self, input_tokens: torch.Tensor):
         tokens = input_tokens
 

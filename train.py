@@ -63,6 +63,25 @@ num_layers = config["model"]["num_layers"]
 d_model = config["model"]["d_model"]
 d_feedforward = config["model"]["d_feedforward"]
 num_heads = config["model"]["num_heads"]
+
+model = ScribeLM(context_length=context_length,
+                vocab_size=vocab_size,
+                n=num_layers,
+                d_model=d_model,
+                d_ff=d_feedforward,
+                h=num_heads,
+                )
+if not os.path.exists("models"):
+    os.mkdir("models")
+if args.model:
+    with open(args.model, "rb") as f:
+        loaded_state_dict = torch.load(f, map_location=device)
+    model.load_state_dict(loaded_state_dict)
+model.to(device)
+
+if total_tokens == "optimal":
+    totak_tokens = model.trainable_params*20
+
 num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))
 
 torch.manual_seed(seed)
@@ -105,21 +124,6 @@ test_loader = DataLoader(dataset=test_data,
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Device: {device}")
 print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
-
-model = ScribeLM(context_length=context_length,
-                vocab_size=vocab_size,
-                n=num_layers,
-                d_model=d_model,
-                d_ff=d_feedforward,
-                h=num_heads,
-                )
-if not os.path.exists("models"):
-    os.mkdir("models")
-if args.model:
-    with open(args.model, "rb") as f:
-        loaded_state_dict = torch.load(f, map_location=device)
-    model.load_state_dict(loaded_state_dict)
-model.to(device)
 
 loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
