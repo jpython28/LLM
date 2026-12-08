@@ -52,7 +52,7 @@ class ScribeLM(nn.Module):
         self.register_buffer("attn_mask", torch.triu(torch.ones((1, 1, self.context_length, self.context_length)), diagonal=1).bool())
         self.register_buffer("train_loss", torch.tensor(torch.inf, dtype=torch.float))
         self.register_buffer("validation_loss", torch.tensor(torch.inf, dtype=torch.float))
-        self.register_buffer("total_steps", torch.tensor(0, dtype=torch.int))
+        self.register_buffer("tokens_seen", torch.tensor(0, dtype=torch.int))
 
         self.embedding = nn.Embedding(self.vocab_size, self.d_model)
         #nn.init.xavier_uniform_(self.embedding.weight)

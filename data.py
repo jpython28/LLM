@@ -105,7 +105,7 @@ class WikiText103(LLMDataset):
 
 
 class OpenWebText(LLMDataset):
-    def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str):
+    def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str, train_proportion: float=0.9, validation_proportion: float=0.05):
         super().__init__(
             split=split,
             tokenizer_path=f"tokenizers/{run_name}_tokenizer.json",
@@ -124,8 +124,18 @@ class OpenWebText(LLMDataset):
         else:
             print("data/openwebtext_data.json not found, downloading it...")
             dataset = load_dataset("Skylion007/openwebtext")
-            # PARSE DATA
-            raise NotImplementedError
+            texts = dataset["train"]["text"]
+            json_data = {
+                "train": {
+                    "text": texts[:int(len(texts)*train_proportion)]
+                },
+                "validation": {
+                    "text": texts[int(len(texts)*train_proportion):int(len(texts)*(train_proportion+validation_proportion))]
+                },
+                "test": {
+                    "text": texts[int(len(texts)*(train_proportion+validation_proportion)):]
+                }
+            }
             with open("data/openwebtext_data.json", "w") as f:
                 json.dump(json_data, f)
             self.train_and_tokenize(json_data)
