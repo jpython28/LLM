@@ -9,6 +9,7 @@ from torch.utils.data import Dataset
 from tokenizers import Tokenizer
 from tqdm import tqdm
 
+
 class LLMDataset(Dataset):
     def __init__(self, split: str, tokenizer_path: str, context_length: int, vocab_size: int, run_name: str, save_path: str):
         super().__init__()
@@ -73,17 +74,7 @@ class LLMDataset(Dataset):
         return self.data[idx*self.context_length:idx*self.context_length+self.context_length].long(), self.data[idx*self.context_length+1:idx*self.context_length+self.context_length+1].long()
 
 
-
 class WikiText103(LLMDataset):
-    """Dataset for benchmark WikiText-103.
-
-    A collection of over 100 million words from wikipedia articles, tokenized
-
-    Args:
-        split (str): Dataset split to download, "train", "validation", or "test"
-        tokenizer (tokenizers.Tokenizer): Tokenizer to be used
-        context_length (int): Number of tokens in each sample
-    """
     def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str):
         super().__init__(
             split=split,
@@ -109,5 +100,32 @@ class WikiText103(LLMDataset):
                 "test": dataset["test"].to_dict(),
             }
             with open("data/wikitext_data.json", "w") as f:
+                json.dump(json_data, f)
+            self.train_and_tokenize(json_data)
+
+
+class OpenWebText(LLMDataset):
+    def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str):
+        super().__init__(
+            split=split,
+            tokenizer_path=f"tokenizers/{run_name}_tokenizer.json",
+            context_length=context_length,
+            vocab_size=vocab_size,
+            run_name=run_name,
+            save_path=f"data/{run_name}_openwebtext_{split}_data.pt"
+        )
+    
+    def prepare_data(self):
+        if os.path.exists("data/openwebtext_data.json"):
+            print("data/openwebtext_data.json found, loading it...")
+            with open("data/openwebtext_data.json", "rb") as f:
+                json_data = json.load(f)
+                self.train_and_tokenize(json_data)
+        else:
+            print("data/openwebtext_data.json not found, downloading it...")
+            dataset = load_dataset("Skylion007/openwebtext")
+            # PARSE DATA
+            raise NotImplementedError
+            with open("data/openwebtext_data.json", "w") as f:
                 json.dump(json_data, f)
             self.train_and_tokenize(json_data)

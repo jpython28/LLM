@@ -1,15 +1,16 @@
 model:
   context_length: 1024
   vocab_size: 16384
-  num_layers: 6
+  num_layers: 12
   d_model: 512
   d_feedforward: 2048
   num_heads: 8
 train:
   run_name: llm_3
-  num_steps: 100000
-  batch_size: 48
-  lr: 0.0004
+  num_steps: 200000
+  batch_size: 16
+  lr: 0.0005
   seed: 1738
-  validate_freq: 100
+  validate_freq: 500
   warmup_pct: 0.05
+  grad_acc_steps: 2

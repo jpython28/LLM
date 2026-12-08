@@ -33,7 +33,6 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--config", required=True)
 parser.add_argument("--model", required=False)
 args = parser.parse_args()
-
 with open(args.config, "r") as f:
     config = yaml.safe_load(f)
 
@@ -57,6 +56,7 @@ lr = config["train"]["lr"]
 seed = config["train"]["seed"]
 validate_freq = config["train"]["validate_freq"]
 warmup_pct = config["train"]["warmup_pct"]
+grad_acc_steps = config["train"]["grad_acc_steps"]
 context_length = config["model"]["context_length"]
 vocab_size = config["model"]["vocab_size"]
 num_layers = config["model"]["num_layers"]
@@ -65,13 +65,11 @@ d_feedforward = config["model"]["d_feedforward"]
 num_heads = config["model"]["num_heads"]
 
 torch.manual_seed(seed)
-
 if torch.cuda.is_available():
     torch.cuda.manual_seed_all(seed)
 
 if not os.path.exists("tokenizers"):
     os.mkdir("tokenizers") 
-
 train_data = WikiText103(
                     split="train",
                     context_length=context_length,
@@ -90,8 +88,6 @@ test_data = WikiText103(
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
-
-
 train_loader = DataLoader(dataset=train_data,
                         batch_size=batch_size,
                         shuffle=True,
@@ -106,7 +102,6 @@ test_loader = DataLoader(dataset=test_data,
                         )
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
-
 print(f"Device: {device}")
 print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
 
@@ -117,32 +112,24 @@ model = ScribeLM(context_length=context_length,
                 d_ff=d_feedforward,
                 h=num_heads,
                 )
-
 if not os.path.exists("models"):
     os.mkdir("models")
-
 if args.model:
     with open(args.model, "rb") as f:
         loaded_state_dict = torch.load(f, map_location=device)
     model.load_state_dict(loaded_state_dict)
-
 model.to(device)
 
 loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
-
 scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer=optimizer, 
                                                 max_lr=lr, 
                                                 total_steps=num_steps,
                                                 pct_start=warmup_pct)
-
 scaler = torch.amp.GradScaler(device=device)
-
 use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-
 if not use_bf16:
     print("Warning: bfloat16 not supported")
-
 use_amp = device == "cuda"
 autocast_dtype = torch.bfloat16 if use_bf16 else torch.float16
 
@@ -163,8 +150,9 @@ total_epochs = 0
 best_val_loss = model.validation_loss
 steps_accumulated = 0
 train_start_time = perf_counter()
-
+grad_steps_accumulated = 0
 model.train()
+
 while total_steps < num_steps:
     total_epochs += 1
     for batch_idx, data in enumerate(train_loader):
@@ -172,24 +160,27 @@ while total_steps < num_steps:
         x, y = x.to(device), y.to(device)
         with torch.amp.autocast(device_type=device, dtype=autocast_dtype, enabled=use_amp):
             preds = model(x)
-            loss = loss_fn(preds.permute(0, 2, 1), y)
-
-        optimizer.zero_grad()
+            loss = loss_fn(preds.permute(0, 2, 1), y)/float(grad_acc_steps)
+        grad_steps_accumulated += 1
         if use_amp and not use_bf16:
             scaler.scale(loss).backward()
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(parameters=model.parameters(),
-                                           max_norm=1.0,
-                                           )
-            scaler.step(optimizer)
-            scaler.update()
+            if grad_steps_accumulated >= grad_acc_steps:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(parameters=model.parameters(),
+                                            max_norm=1.0,
+                                            )
+                scaler.step(optimizer)
+                scaler.update()
         else:
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(parameters=model.parameters(),
-                                           max_norm=1.0,
-                                           )
-            optimizer.step()
-        scheduler.step()
+            if grad_steps_accumulated >= grad_acc_steps:
+                torch.nn.utils.clip_grad_norm_(parameters=model.parameters(),
+                                            max_norm=1.0,
+                                            )
+                optimizer.step()
+        if grad_steps_accumulated >= grad_acc_steps:
+            scheduler.step()
+            optimizer.zero_grad()
         total_loss += loss.item()
         total_steps += 1
         model.total_steps += 1
@@ -197,7 +188,7 @@ while total_steps < num_steps:
         if (batch_idx+1)%validate_freq==0:
             train_loss = total_loss/steps_accumulated
             train_ppl = math.exp(train_loss)
-            print(f"|{"TRAIN":^10}|{f"{total_steps}/{num_steps}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{round(train_ppl, 5):^20}|{f"{round(steps_accumulated/(perf_counter()-train_start_time), 2)} steps/s":^15}|")
+            print(f"|{"TRAIN":^10}|{f"{total_steps}/{num_steps}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{round(train_ppl, 5):^20}|{f"{round(steps_accumulated/(perf_counter()-train_start_time)*grad_acc_steps*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|")
             validation_start_time = perf_counter()
             validation_loss = evaluate(model=model,
                                        dataloader=validation_loader,
@@ -229,9 +220,7 @@ while total_steps < num_steps:
         if total_steps >= num_steps:
             break
 
-
 model.load_state_dict(torch.load(f"models/{run_name}_best_model.pt", map_location=device))
-
 test_loss = evaluate(model=model,
                      dataloader=test_loader,
                      loss_fn=loss_fn,
@@ -255,8 +244,6 @@ artifact = wandb.Artifact(
         "test_perplexity": test_ppl,
     },
 )
-
 artifact.add_file(f"models/{run_name}_best_model.pt")
 run.log_artifact(artifact)
-
 run.finish()

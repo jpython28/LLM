@@ -4,6 +4,3 @@ __pycache__/
 wandb/
 *.pt
 /data
-/tokenizers
-/models
-test_model.py
