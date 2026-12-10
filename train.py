@@ -8,10 +8,10 @@ import argparse
 import os
 from torch import nn
 from model import ScribeLM
-from data import WikiText103
+from data import WikiText103, OpenWebText
 from torch.utils.data import DataLoader
 from time import perf_counter
-from utils import model_summary
+from utils import model_summary, format_number
 
 def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, device: str, autocast_dtype=torch.float16, use_amp=False) -> float:
     was_training = model.training
@@ -64,6 +64,11 @@ d_model = config["model"]["d_model"]
 d_feedforward = config["model"]["d_feedforward"]
 num_heads = config["model"]["num_heads"]
 
+device = "cuda" if torch.cuda.is_available() else "cpu"
+print(f"Device: {device}")
+print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
+
+
 model = ScribeLM(context_length=context_length,
                 vocab_size=vocab_size,
                 n=num_layers,
@@ -80,7 +85,7 @@ if args.model:
 model.to(device)
 
 if total_tokens == "optimal":
-    totak_tokens = model.trainable_params*20
+    total_tokens = model.trainable_params*20
 
 num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))
 
@@ -90,19 +95,19 @@ if torch.cuda.is_available():
 
 if not os.path.exists("tokenizers"):
     os.mkdir("tokenizers") 
-train_data = WikiText103(
+train_data = OpenWebText(
                     split="train",
                     context_length=context_length,
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
-validation_data = WikiText103(
+validation_data = OpenWebText(
                     split="validation",
                     context_length=context_length,
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
-test_data = WikiText103(
+test_data = OpenWebText(
                     split="test",
                     context_length=context_length,
                     vocab_size=vocab_size,
@@ -120,10 +125,6 @@ test_loader = DataLoader(dataset=test_data,
                         batch_size=batch_size,
                         shuffle=False,
                         )
-
-device = "cuda" if torch.cuda.is_available() else "cpu"
-print(f"Device: {device}")
-print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
 
 loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
@@ -187,14 +188,14 @@ while total_tokens_seen < total_tokens:
             scheduler.step()
             optimizer.zero_grad()
             grad_batches_accumulated = 0
-        total_loss += loss.item()
-        total_tokens_seen += batch_size*context_length
-        model.tokens_seen += batch_size*context_length
+            total_tokens_seen += grad_acc_batches*batch_size*context_length
+            model.tokens_seen += grad_acc_batches*batch_size*context_length
+        total_loss += loss.item()*grad_acc_batches
         batches_accumulated += 1
         if (batch_idx+1)%validate_freq==0:
             train_loss = total_loss/batches_accumulated
             train_ppl = math.exp(train_loss)
-            print(f"|{"TRAIN":^10}|{f"{total_tokens_seen}/{total_tokens}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{round(train_ppl, 5):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|")
+            print(f"|{"TRAIN":^10}|{f"{format_number(total_tokens_seen)}/{format_number(total_tokens)}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|")
             validation_start_time = perf_counter()
             validation_loss = evaluate(model=model,
                                        dataloader=validation_loader,
@@ -209,7 +210,7 @@ while total_tokens_seen < total_tokens:
                 best_val_loss = validation_loss
                 torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
             validation_ppl = math.exp(validation_loss)
-            print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{"":^10}|{round(validation_loss, 5):^10}|{round(validation_ppl, 5):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|")
+            print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{"":^10}|{round(validation_loss, 5):^10}|{format_number(validation_ppl):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|")
             run.log(
                 {
                     "train/loss": train_loss,

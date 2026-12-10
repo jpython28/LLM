@@ -106,6 +106,9 @@ class WikiText103(LLMDataset):
 
 class OpenWebText(LLMDataset):
     def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str, train_proportion: float=0.9, validation_proportion: float=0.05):
+        self.train_proportion = train_proportion
+        self.validation_proportion = validation_proportion
+        assert self.validation_proportion != 0 and self.train_proportion != 0 and self.validation_proportion + self.train_proportion < 1
         super().__init__(
             split=split,
             tokenizer_path=f"tokenizers/{run_name}_tokenizer.json",
@@ -127,13 +130,13 @@ class OpenWebText(LLMDataset):
             texts = dataset["train"]["text"]
             json_data = {
                 "train": {
-                    "text": texts[:int(len(texts)*train_proportion)]
+                    "text": texts[:int(len(texts)*self.train_proportion)]
                 },
                 "validation": {
-                    "text": texts[int(len(texts)*train_proportion):int(len(texts)*(train_proportion+validation_proportion))]
+                    "text": texts[int(len(texts)*self.train_proportion):int(len(texts)*(self.train_proportion+self.validation_proportion))]
                 },
                 "test": {
-                    "text": texts[int(len(texts)*(train_proportion+validation_proportion)):]
+                    "text": texts[int(len(texts)*(self.train_proportion+self.validation_proportion)):]
                 }
             }
             with open("data/openwebtext_data.json", "w") as f:
