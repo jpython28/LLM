@@ -9,9 +9,10 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
 ## Original Architecture/Training decisions
  - ### Model
    - Decoder only architecture
-   - Weight tying on embedding/unembedding matrix
+   - Multiheaded Attention
+   - Weight tying on embedding/unembedding matrix to reduce model size
    - Xavier initialization on Q, K, V, and O weight matricies
- - ## Training
+ - ### Training
    - Learning rate warmup/decay
    - Cross entropy loss
    - AdamW Optimizer
@@ -25,7 +26,7 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
  - ### First Configuration
    - Used the GPT2 tokenizer
    - Trained for ~150k steps
-   - Full configuration at `configs/wikitext.yaml`
+   - Full configuration at `configs/slm_v1.yaml`
  - ### Result
    - The resulting model was able to reproduce (mostly) grammatically correct wikipedia articles, but due to the short context window and small model, its generation was almost completely hallucinated.
  - ### Changes
@@ -33,4 +34,13 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
    - This decreased the model's size significantly, allowing me to increase the model's depth from 6 layers to 12. I chose to make the model deeper instead of wider because I already had an embedding dimension of 512, and 8 heads, making the per-head embedding dimension 64, which is already sufficient for my small model.
    - Decided to start measuring training progress with tokens seen instead of gradient steps.
    - Decided to increase context length to 1024 (from 512) to improve output cohesiveness. This caused the amount of VRAM necessary for training to outgrow my consumer GPU. Instead switching to cloud compute, which would deviate from the goal of the project, I implemented gradient accumulation to reduce VRAM usage.
-   - 
+   - Decided that WikiText-103 data was not diverse enough for a chat model, as it is solely composed of wikipedia article.
+   - Switched to OpenWebText, a collection of over 10 million HTML pages, scraped from URLs on Reddit.
+- ### Second Configuration
+  - BPE tokenizer trained on train split of dataset
+  - 12 layers
+  - 1024 token context window
+  - Gradient accumulation
+  - OpenWebText
+  - Full configuration at `configs/slm_v2.yaml`
+- ### Results
