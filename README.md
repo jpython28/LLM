@@ -26,7 +26,7 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
  - ### First Configuration
    - Used the GPT2 tokenizer
    - Trained for ~150k steps
-   - Full configuration at `configs/slm_v1.yaml`
+   - Full configuration at [configs/slm_v1.yaml](https://github.com/jpython28/LLM/blob/main/configs/slm_v1.yaml)
  - ### Result
    - The resulting model was able to reproduce (mostly) grammatically correct wikipedia articles, but due to the short context window and small model, its generation was almost completely hallucinated.
  - ### Changes
@@ -42,5 +42,5 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
   - 1024 token context window
   - Gradient accumulation
   - OpenWebText
-  - Full configuration at `configs/slm_v2.yaml`
+  - Full configuration at [configs/slm_v2.yaml](https://github.com/jpython28/LLM/blob/main/configs/slm_v2.yaml)
 - ### Results
