@@ -69,7 +69,7 @@ print(f"Device: {device}")
 print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
 
 
-model = ScribeLM(context_length=context_length,
+model = SmallLanguageModel(context_length=context_length,
                 vocab_size=vocab_size,
                 n=num_layers,
                 d_model=d_model,

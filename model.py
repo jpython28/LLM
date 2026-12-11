@@ -5,7 +5,7 @@ from torch import nn
 from torch.nn.parameter import Parameter
 import math
 
-class ScribeLM(nn.Module):
+class SmallLanguageModel(nn.Module):
     """Decoder-only transformer (LLM) with multiheaded attention.
 
     Implemented from scratch without nn.MultiheadAttention or any of pytorch's nn.Transformer layers,

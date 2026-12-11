@@ -37,7 +37,7 @@ tokenizer = Tokenizer.from_file("tokenizers/test_tokenizer.json")
 
 device = "cpu"#"cuda" if torch.cuda.is_available() else "cpu"
 
-model = ScribeLM(context_length=context_length,
+model = SmallLanguageModel(context_length=context_length,
                 vocab_size=vocab_size,
                 n=num_layers,
                 d_model=d_model,
