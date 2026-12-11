@@ -6,7 +6,7 @@ model:
   d_feedforward: 2048
   num_heads: 8
 train:
-  run_name: llm_2
+  run_name: slm_v1
   num_steps: 100000
   batch_size: 48
   lr: 0.0003

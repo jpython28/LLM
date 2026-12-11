@@ -6,7 +6,7 @@ model:
   d_feedforward: 2048
   num_heads: 8
 train:
-  run_name: llm_3
+  run_name: slm_v2
   num_tokens: optimal
   batch_size: 16
   lr: 0.0005
