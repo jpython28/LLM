@@ -54,7 +54,7 @@ class LLMDataset(Dataset):
         print("Tokenizing dataset...")
         with open(os.path.join(data_path, f"{self.split}.txt"), "r", encoding="utf-8") as f:
             for chunk in tqdm(iter(partial(f.read, 50_000_000), "")):
-                token_chunks.append(torch.tensor(self.tokenizer.encode(chunk + "<|endoftext|>\n").ids, dtype=torch.uint16))
+                token_chunks.append(torch.tensor(self.tokenizer.encode(chunk).ids, dtype=torch.uint16))
         self.data = torch.cat(token_chunks)
         with open(self.save_path, "wb") as f:
             torch.save(self.data, f)
