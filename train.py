@@ -7,27 +7,33 @@ import yaml
 import argparse
 import os
 from torch import nn
-from model import ScribeLM
+from model import SmallLanguageModel
 from data import WikiText103, OpenWebText
 from torch.utils.data import DataLoader
 from time import perf_counter
 from utils import model_summary, format_number
 
-def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, device: str, autocast_dtype=torch.float16, use_amp=False) -> float:
+def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, device: str, num_tokens: int, autocast_dtype=torch.float16, use_amp=False) -> float:
     was_training = model.training
     model.eval()
     with torch.inference_mode():
         total_loss = 0.0
-        for data in dataloader:
-            x, y = data
-            x, y = x.to(device), y.to(device)
-            with torch.amp.autocast(device_type=device, dtype=autocast_dtype, enabled=use_amp):
-                preds = model(x)
-                loss = loss_fn(preds.permute(0, 2, 1), y)
-            total_loss += loss.item()
+        tokens_seen = 0
+        total_batches = 0
+        while tokens_seen < num_tokens:
+            for data in dataloader:
+                x, y = data
+                x, y = x.to(device), y.to(device)
+                with torch.amp.autocast(device_type=device, dtype=autocast_dtype, enabled=use_amp):
+                    preds = model(x)
+                    loss = loss_fn(preds.permute(0, 2, 1), y)
+                total_loss += loss.item()
+                total_batches += 1
+                tokens_seen += dataloader.batch_size*model.context_length
+                if tokens_seen >= num_tokens: break
     if was_training:
         model.train()
-    return total_loss/len(dataloader)
+    return total_loss/total_batches
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", required=True)
@@ -55,6 +61,8 @@ batch_size = config["train"]["batch_size"]
 lr = config["train"]["lr"]
 seed = config["train"]["seed"]
 validate_freq = config["train"]["validate_freq"]
+validation_tokens = config["train"]["validate_tokens"]
+test_tokens = config["train"]["test_tokens"]
 warmup_pct = config["train"]["warmup_pct"]
 grad_acc_batches = config["train"]["grad_acc_batches"]
 context_length = config["model"]["context_length"]
@@ -119,11 +127,11 @@ train_loader = DataLoader(dataset=train_data,
                         )
 validation_loader = DataLoader(dataset=validation_data,
                         batch_size=batch_size,
-                        shuffle=False,
+                        shuffle=True,
                         )
 test_loader = DataLoader(dataset=test_data,
                         batch_size=batch_size,
-                        shuffle=False,
+                        shuffle=True,
                         )
 
 loss_fn = nn.CrossEntropyLoss()
@@ -201,6 +209,7 @@ while total_tokens_seen < total_tokens:
                                        dataloader=validation_loader,
                                        loss_fn=loss_fn,
                                        device=device,
+                                       num_tokens=validation_tokens,
                                        autocast_dtype=autocast_dtype,
                                        use_amp=use_amp,
                                        )
@@ -232,6 +241,7 @@ test_loss = evaluate(model=model,
                      dataloader=test_loader,
                      loss_fn=loss_fn,
                      device=device,
+                     num_tokens=test_tokens,
                      autocast_dtype=autocast_dtype,
                      use_amp=use_amp,
                      )

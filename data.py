@@ -4,11 +4,15 @@ import torch
 import json
 import os
 from datasets import load_dataset
+from functools import partial
 from tokenizers import Tokenizer, models, pre_tokenizers, decoders, trainers, processors
 from torch.utils.data import Dataset
 from tokenizers import Tokenizer
 from tqdm import tqdm
 
+if not os.path.exists("data"):
+    print("data directory not found, making it...")
+    os.mkdir("data")
 
 class LLMDataset(Dataset):
     def __init__(self, split: str, tokenizer_path: str, context_length: int, vocab_size: int, run_name: str, save_path: str):
@@ -19,10 +23,6 @@ class LLMDataset(Dataset):
         self.tokenizer_path = tokenizer_path
         self.run_name = run_name
         self.save_path = save_path
-
-        if not os.path.exists("data"):
-            print("data directory not found, making it...")
-            os.mkdir("data")
         
         if os.path.exists(self.save_path):
             print("Found pre-tokenized dataset. Loading it now...")
@@ -31,15 +31,10 @@ class LLMDataset(Dataset):
         else:
             self.prepare_data()
     
-    def train_and_tokenize(self, json_data: dict):
+    def train_and_tokenize(self, data_path: str):
         if os.path.exists(self.tokenizer_path):
             self.tokenizer = Tokenizer.from_file(self.tokenizer_path)
         else:
-            full_text = "<|endoftext|>\n".join(json_data["train"]["text"]) + "<|endoftext|>\n"
-
-            with open(f"data/{self.run_name}_tokenizer_train_text.txt", "w") as f:
-                f.write(full_text)
-            
             self.tokenizer = Tokenizer(models.BPE())
 
             self.tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
@@ -51,16 +46,16 @@ class LLMDataset(Dataset):
                 initial_alphabet=pre_tokenizers.ByteLevel.alphabet()
             )
             self.tokenizer.train(
-                files=[f"data/{self.run_name}_tokenizer_train_text.txt"],
+                files=[(data_path+"/" if not data_path.endswith("/") else data_path) + "train.txt"],
                 trainer=tokenizer_trainer,
             )
-            os.remove(f"data/{self.run_name}_tokenizer_train_text.txt")
             self.tokenizer.save(self.tokenizer_path)
-        tokens = []
+        token_chunks = []
         print("Tokenizing dataset...")
-        for text in tqdm(json_data[self.split]["text"]):
-            tokens += list(self.tokenizer.encode(text + "<|endoftext|>\n").ids)
-        self.data = torch.tensor(tokens, dtype=torch.uint16)
+        with open(os.path.join(data_path, f"{self.split}.txt"), "r", encoding="utf-8") as f:
+            for chunk in tqdm(iter(partial(f.read, 50_000_000), "")):
+                token_chunks.append(torch.tensor(self.tokenizer.encode(chunk + "<|endoftext|>\n").ids, dtype=torch.uint16))
+        self.data = torch.cat(token_chunks)
         with open(self.save_path, "wb") as f:
             torch.save(self.data, f)
 
@@ -82,7 +77,7 @@ class WikiText103(LLMDataset):
             context_length=context_length,
             vocab_size=vocab_size,
             run_name=run_name,
-            save_path=f"data/{run_name}_wikitext_{split}_data.pt"
+            save_path=f"data/{run_name}_wikitext_{split}.pt"
         )
     
     def prepare_data(self):
@@ -105,7 +100,7 @@ class WikiText103(LLMDataset):
 
 
 class OpenWebText(LLMDataset):
-    def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str, train_proportion: float=0.9, validation_proportion: float=0.05):
+    def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str, train_proportion: float=0.95, validation_proportion: float=0.025):
         self.train_proportion = train_proportion
         self.validation_proportion = validation_proportion
         assert self.validation_proportion != 0 and self.train_proportion != 0 and self.validation_proportion + self.train_proportion < 1
@@ -115,30 +110,33 @@ class OpenWebText(LLMDataset):
             context_length=context_length,
             vocab_size=vocab_size,
             run_name=run_name,
-            save_path=f"data/{run_name}_openwebtext_{split}_data.pt"
+            save_path=f"data/{run_name}_openwebtext_{split}.pt"
         )
     
     def prepare_data(self):
-        if os.path.exists("data/openwebtext_data.json"):
-            print("data/openwebtext_data.json found, loading it...")
-            with open("data/openwebtext_data.json", "rb") as f:
-                json_data = json.load(f)
-                self.train_and_tokenize(json_data)
-        else:
-            print("data/openwebtext_data.json not found, downloading it...")
-            dataset = load_dataset("Skylion007/openwebtext")
-            texts = dataset["train"]["text"]
-            json_data = {
-                "train": {
-                    "text": texts[:int(len(texts)*self.train_proportion)]
-                },
-                "validation": {
-                    "text": texts[int(len(texts)*self.train_proportion):int(len(texts)*(self.train_proportion+self.validation_proportion))]
-                },
-                "test": {
-                    "text": texts[int(len(texts)*(self.train_proportion+self.validation_proportion)):]
-                }
-            }
-            with open("data/openwebtext_data.json", "w") as f:
-                json.dump(json_data, f)
-            self.train_and_tokenize(json_data)
+        if not os.path.exists("data/openwebtext"):
+            os.mkdir("data/openwebtext")
+        if not (os.path.exists("data/openwebtext/train.txt") and os.path.exists("data/openwebtext/validation.txt") and os.path.exists("data/openwebtext/test.txt")):
+            print("Data not found, downloading it...")
+            print("Creating train.txt")
+            dataset = load_dataset("Skylion007/openwebtext", split=f"train[:{int(self.train_proportion*100)}%]")
+            texts = dataset.iter(batch_size=32)
+            with open("data/openwebtext/train.txt", "w", encoding="utf-8", newline="\n") as f:
+                for batch in tqdm(texts):
+                    for text in batch["text"]:
+                        f.write(text+"<|endoftext|>\n")
+            print("Creating validation.txt")
+            dataset = load_dataset("Skylion007/openwebtext", split=f"train[{int(self.train_proportion*100)}%:{int((self.train_proportion+self.validation_proportion)*100)}%]")
+            texts = dataset.iter(batch_size=32)
+            with open("data/openwebtext/validation.txt", "w", encoding="utf-8", newline="\n") as f:
+                for batch in tqdm(texts):
+                    for text in batch["text"]:
+                        f.write(text+"<|endoftext|>\n")
+            print("Creating test.txt")
+            dataset = load_dataset("Skylion007/openwebtext", split=f"train[{int((self.train_proportion+self.validation_proportion)*100)}%:]")
+            texts = dataset.iter(batch_size=32)
+            with open("data/openwebtext/test.txt", "w", encoding="utf-8", newline="\n") as f:
+                for batch in tqdm(texts):
+                    for text in batch["text"]:
+                        f.write(text+"<|endoftext|>\n")
+        self.train_and_tokenize("data/openwebtext")

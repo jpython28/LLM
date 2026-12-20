@@ -12,5 +12,7 @@ train:
   lr: 0.0005
   seed: 1738
   validate_freq: 50
+  validate_tokens: 1_000_000
+  test_tokens: 10_000_000
   warmup_pct: 0.05
   grad_acc_batches: 2
