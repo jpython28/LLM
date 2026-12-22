@@ -75,5 +75,5 @@ class ModelCheckpoint:
                         "validation_ppl": self.validation_ppl,
                         "model_path": self.model_path,
                     }
-        with open(path, "wb") as f:
+        with open(path, "w") as f:
             json.dump(json_data, f)

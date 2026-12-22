@@ -40,8 +40,8 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
    - Decided that peak LR of 0.0003 was too conservative for am odel of this size, and increased to 0.001.
    - Switched from `OneCycleLR` to custom warmup-stable-decay scheduler to support a longer training run.
    - Changed AdamW hyperparameters to standards for LLMs.
-   - Changed weight initialization to normal distribution with standard STDs
-   - Changed checkpointing structure
+   - Changed weight initialization to normal distribution with standard STDs.
+   - Changed checkpointing structure so LR schedule can be resumed properly.
 - ### Second Configuration
   - BPE tokenizer trained on train split of dataset
   - 12 layers

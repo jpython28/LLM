@@ -17,7 +17,7 @@ def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, devic
     was_training = model.training
     model.eval()
     with torch.inference_mode():
-        total_loss = 0.0
+        total_loss = torch.tensor(0.0).to(device)
         tokens_seen = 0
         total_batches = 0
         while tokens_seen < num_tokens:
@@ -27,13 +27,13 @@ def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, devic
                 with torch.amp.autocast(device_type=device, dtype=autocast_dtype, enabled=use_amp):
                     preds = model(x)
                     loss = loss_fn(preds.permute(0, 2, 1), y)
-                total_loss += loss.item()
+                total_loss += loss
                 total_batches += 1
                 tokens_seen += dataloader.batch_size*model.context_length
                 if tokens_seen >= num_tokens: break
     if was_training:
         model.train()
-    return total_loss/total_batches
+    return total_loss.item()/total_batches
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", required=False)
@@ -200,7 +200,7 @@ run = wandb.init(
 print(model_summary(model))
 print(f"|{"Mode":^10}|{"Tokens":^20}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
 
-total_loss = 0
+total_loss = torch.tensor(0.0).to(device)
 best_val_loss = checkpoint.validation_loss if checkpoint.validation_loss else float("inf")
 batches_accumulated = 0
 train_start_time = perf_counter()
@@ -236,10 +236,10 @@ while checkpoint.tokens_seen < total_tokens:
             optimizer.zero_grad()
             grad_batches_accumulated = 0
             checkpoint.tokens_seen += grad_acc_batches*batch_size*context_length
-        total_loss += loss.item()*grad_acc_batches
+        total_loss += loss*grad_acc_batches
         batches_accumulated += 1
         if (batch_idx+1)%validate_freq==0:
-            train_loss = total_loss/batches_accumulated
+            train_loss = total_loss.item()/batches_accumulated
             train_ppl = math.exp(train_loss)
             print(f"|{"TRAIN":^10}|{f"{format_number(checkpoint.tokens_seen)}/{format_number(total_tokens)}":^20}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|{round(scheduler.get_last_lr()[0], 8):^10}|")
             validation_start_time = perf_counter()
@@ -272,7 +272,7 @@ while checkpoint.tokens_seen < total_tokens:
                 },
                 step = checkpoint.tokens_seen
             )
-            total_loss = 0.0
+            total_loss = torch.tensor(0.0).to(device)
             batches_accumulated = 0
             train_start_time = perf_counter()
         if checkpoint.tokens_seen >= total_tokens:
