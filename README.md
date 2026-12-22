@@ -32,10 +32,12 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
  - ### Changes
    - I realized that the majority of the model's parameters were in the embedding/unembedding matrix, even though weight tying was implemented. This was because the size of the matrix scales linearly with the vocabulary size, and the GPT2 tokenizer has a vocabulary size of ~50k tokens, which is relatively large compared to the rest of the model. I fixed this by training my own Byte Pair Encoder with a vocab size of ~16k.
    - This decreased the model's size significantly, allowing me to increase the model's depth from 6 layers to 12. I chose to make the model deeper instead of wider because I already had an embedding dimension of 512, and 8 heads, making the per-head embedding dimension 64, which is already sufficient for my small model.
+   - Switched to PreNorm instead of PostNorm to improve training stability on the deeper configuration
    - Decided to start measuring training progress with tokens seen instead of gradient steps.
    - Decided to increase context length to 1024 (from 512) to improve output cohesiveness. This caused the amount of VRAM necessary for training to outgrow my consumer GPU. Instead switching to cloud compute, which would deviate from the goal of the project, I implemented gradient accumulation to reduce VRAM usage.
    - Decided that WikiText-103 data was not diverse enough for a chat model, as it is solely composed of wikipedia article.
    - Switched to OpenWebText, a collection of over 10 million HTML pages, scraped from URLs on Reddit.
+   - Decided that peak LR of 0.0003 was too conservative for am odel of this size, and increased to 0.001
 - ### Second Configuration
   - BPE tokenizer trained on train split of dataset
   - 12 layers

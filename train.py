@@ -11,7 +11,7 @@ from model import SmallLanguageModel
 from data import WikiText103, OpenWebText
 from torch.utils.data import DataLoader
 from time import perf_counter
-from utils import model_summary, format_number
+from utils import model_summary, format_number, make_lr_scheduler
 
 def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, device: str, num_tokens: int, autocast_dtype=torch.float16, use_amp=False) -> float:
     was_training = model.training
@@ -58,12 +58,14 @@ else:
 run_name = config["train"]["run_name"]
 total_tokens = config["train"]["num_tokens"]
 batch_size = config["train"]["batch_size"]
-lr = config["train"]["lr"]
+peak_lr = config["train"]["peak_lr"]
 seed = config["train"]["seed"]
 validate_freq = config["train"]["validate_freq"]
 validation_tokens = config["train"]["validate_tokens"]
 test_tokens = config["train"]["test_tokens"]
-warmup_pct = config["train"]["warmup_pct"]
+warmup = config["train"]["warmup"]
+decay = config["train"]["decay"]
+final_lr_proportion = config["train"]["final_lr_proportion"]
 grad_acc_batches = config["train"]["grad_acc_batches"]
 context_length = config["model"]["context_length"]
 vocab_size = config["model"]["vocab_size"]
@@ -95,7 +97,7 @@ model.to(device)
 if total_tokens == "optimal":
     total_tokens = model.trainable_params*20
 
-num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))
+num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))+1
 
 torch.manual_seed(seed)
 if torch.cuda.is_available():
@@ -124,22 +126,28 @@ test_data = OpenWebText(
 train_loader = DataLoader(dataset=train_data,
                         batch_size=batch_size,
                         shuffle=True,
+                        drop_last=True,
                         )
 validation_loader = DataLoader(dataset=validation_data,
                         batch_size=batch_size,
                         shuffle=True,
+                        drop_last=True,
                         )
 test_loader = DataLoader(dataset=test_data,
                         batch_size=batch_size,
                         shuffle=True,
+                        drop_last=True,
                         )
 
 loss_fn = nn.CrossEntropyLoss()
-optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
-scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer=optimizer, 
-                                                max_lr=lr, 
-                                                total_steps=num_steps,
-                                                pct_start=warmup_pct)
+optimizer = torch.optim.AdamW(model.parameters(), lr=peak_lr)
+scheduler =make_lr_scheduler(
+    optimizer=optimizer,
+    num_steps=num_steps,
+    warmup=warmup,
+    decay=decay,
+    final=final_lr_proportion,
+)
 scaler = torch.amp.GradScaler(device=device)
 use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
 if not use_bf16:
@@ -156,7 +164,7 @@ run = wandb.init(
 )
 
 print(model_summary(model))
-print(f"|{"Mode":^10}|{"Tokens":^20}|{"Epoch":^10}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|")
+print(f"|{"Mode":^10}|{"Tokens":^20}|{"Epoch":^10}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
 
 total_tokens_seen = 0
 total_loss = 0
@@ -203,7 +211,7 @@ while total_tokens_seen < total_tokens:
         if (batch_idx+1)%validate_freq==0:
             train_loss = total_loss/batches_accumulated
             train_ppl = math.exp(train_loss)
-            print(f"|{"TRAIN":^10}|{f"{format_number(total_tokens_seen)}/{format_number(total_tokens)}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|")
+            print(f"|{"TRAIN":^10}|{f"{format_number(total_tokens_seen)}/{format_number(total_tokens)}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|{round(scheduler.get_last_lr()[0], 8):^10}|")
             validation_start_time = perf_counter()
             validation_loss = evaluate(model=model,
                                        dataloader=validation_loader,
@@ -219,7 +227,7 @@ while total_tokens_seen < total_tokens:
                 best_val_loss = validation_loss
                 torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
             validation_ppl = math.exp(validation_loss)
-            print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{"":^10}|{round(validation_loss, 5):^10}|{format_number(validation_ppl):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|")
+            print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{"":^10}|{round(validation_loss, 5):^10}|{format_number(validation_ppl):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|{"":^10}|")
             run.log(
                 {
                     "train/loss": train_loss,

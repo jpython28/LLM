@@ -65,7 +65,8 @@ class SmallLanguageModel(nn.Module):
         self.b_2 =  Parameter(torch.zeros((self.n, self.d_model), requires_grad=True))
         self.layernorm_1 = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(self.n)])
         self.layernorm_2 = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(self.n)])
-        
+        self.final_norm = nn.LayerNorm(self.d_model)
+
         self.trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
     
     def forward(self, input_tokens: torch.Tensor):
@@ -90,7 +91,7 @@ class SmallLanguageModel(nn.Module):
         for layer_idx in range(self.n):
             assert hidden_state.shape == (batch_size, seq_len, self.d_model)
             
-            qkv = hidden_state @ self.w_qkv[layer_idx, :, :]
+            qkv = self.layernorm_1[layer_idx](hidden_state) @ self.w_qkv[layer_idx, :, :]
             assert qkv.shape == (batch_size, seq_len, 3*self.d_model)
             q, k, v = torch.split(qkv, self.d_model, dim=-1)
             q, k, v = q.view(batch_size, seq_len, self.h, self.d_k).transpose(-2, -3), k.view(batch_size, seq_len, self.h, self.d_k).transpose(-2, -3), v.view(batch_size, seq_len, self.h, self.d_k).transpose(-2, -3)
@@ -110,7 +111,7 @@ class SmallLanguageModel(nn.Module):
                         is_causal=True,
                     )
             except:
-                print("ERROR: Flash Attention failed!")
+                print("ERROR: Flash Attention could not be forced.")
                 attn_out = nn.functional.scaled_dot_product_attention(
                     query=q,
                     key=k,
@@ -123,13 +124,13 @@ class SmallLanguageModel(nn.Module):
             attn_out = attn_out.transpose(-2, -3).view(batch_size, seq_len, -1)
             assert attn_out.shape == (batch_size, seq_len, self.d_v*self.h)
 
-            hidden_state = self.layernorm_1[layer_idx](hidden_state + attn_out @ self.w_o[layer_idx, :, :].unsqueeze(0))
+            hidden_state = hidden_state + attn_out @ self.w_o[layer_idx, :, :].unsqueeze(0)
             assert hidden_state.shape == (batch_size, seq_len, self.d_model)
 
-            attn_out = torch.nn.functional.relu(hidden_state @ self.ff_1[layer_idx, :].unsqueeze(0) + self.b_1[layer_idx, :])
+            attn_out = torch.nn.functional.relu(self.layernorm_2[layer_idx](hidden_state) @ self.ff_1[layer_idx, :].unsqueeze(0) + self.b_1[layer_idx, :])
 
-            hidden_state = self.layernorm_2[layer_idx](hidden_state + attn_out @ self.ff_2[layer_idx, :].unsqueeze(0) + self.b_2[layer_idx, :])
+            hidden_state = hidden_state + attn_out @ self.ff_2[layer_idx, :].unsqueeze(0) + self.b_2[layer_idx, :]
             assert hidden_state.shape == (batch_size, seq_len, self.d_model)
         
         # Use the same weights as embedding matrix for unembedding to reduce parameter count and improve performance
-        return hidden_state @ self.embedding.weight.T.unsqueeze(0)
+        return self.final_norm(hidden_state) @ self.embedding.weight.T.unsqueeze(0)
