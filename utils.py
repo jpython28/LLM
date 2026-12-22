@@ -62,7 +62,7 @@ class ModelCheckpoint:
     def from_file(path: str):
         with open(path, "rb") as f:
             json_data = json.load(f)
-        new = ModelCheckpoint(json_data["config"], model_path=json_data["model_path"], optim_path=json_data["optim_path"])
+        new = ModelCheckpoint(json_data["config"], model_path=json_data["model_path"], optim_path=json_data["optim_path"], wandb_id=json_data["wandb_id"])
         new.tokens_seen = json_data["tokens_seen"]
         new.total_steps = json_data["total_steps"]
         new.current_epoch = json_data["current_epoch"]
@@ -71,7 +71,6 @@ class ModelCheckpoint:
         new.validation_loss = json_data["validation_loss"]
         new.validation_ppl = json_data["validation_ppl"]
         new.best_validation_loss = json_data["best_validation_loss"]
-        new.wandb_id = json_data["wandb_id"]
         return new
     
     def save(self, path: str):

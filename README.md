@@ -18,7 +18,7 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
    - AdamW Optimizer
    - Automatic Mixed Precision and bfloat16 when possible
    - Gradient clipping
-   - Data separated into overlapping chunks with stride length of 1
+   - Data separated into non-overlapping chunks
    - Separate train, validation, and test splits
 ## Progress/Obstacles
 - Built a transformer from scratch with PyTorch, without the help of PyTorch's scaled_dot_product_attention or MultiHeadedAttention.

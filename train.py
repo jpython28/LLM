@@ -211,7 +211,8 @@ run = wandb.init(
     name=run_name,
     config=config,
     mode = "online" if use_wandb else "disabled",
-    id=checkpoint.wandb_id
+    id=checkpoint.wandb_id,
+    resume="must" if using_checkpoint else "never"
 )
 
 print(model_summary(model))

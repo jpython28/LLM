@@ -7,14 +7,14 @@ model:
   num_heads: 8
 train:
   run_name: slm_v2
-  num_tokens: 5_000_000_000
+  num_tokens: 20_000_000
   batch_size: 16
   peak_lr: 0.001
   seed: 1738
-  validate_freq: 1000
-  validate_tokens: 1_000_000
-  test_tokens: 10_000_000
+  validate_freq: 50
+  validate_tokens: 5_000_000
+  test_tokens: 25_000_000
   warmup: 0.05
-  decay: 0.30
+  decay: 0.20
   final_lr_proportion: 0.1
   grad_acc_batches: 10
