@@ -46,7 +46,7 @@ using_checkpoint = bool(args.checkpoint)
 if args.config:
     with open(args.config, "r") as f:
         config = yaml.safe_load(f)
-        checkpoint = ModelCheckpoint(config=config, model_path=f"models/{config["train"]["run_name"]}_best_model.pt")
+        checkpoint = ModelCheckpoint(config=config, model_path=f"models/{config["train"]["run_name"]}_best_model.pt", optim_path=f"models/{config["train"]["run_name"]}_best_optim.pt")
 else:
     checkpoint = ModelCheckpoint.from_file(args.checkpoint)
     config = checkpoint.config
@@ -134,10 +134,19 @@ test_data = OpenWebText(
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
+
+if os.path.exists(f"data/{run_name}_openwebtext_permutation.pt"):
+    full_permutation = torch.load(f"data/{run_name}_openwebtext_permutation.pt")
+    permutation = full_permutation[num_steps*grad_acc_batches-checkpoint.epochs*full_permutation.shape[0]:]
+else:
+    assert not using_checkpoint, "Cannot load checkpoint without saved permutation file"
+    full_permutation = permutation = torch.randperm(len(train_data))
+    torch.save(permutation, f"data/{run_name}_openwebtext_permutation.pt")
+
 train_loader = DataLoader(dataset=train_data,
                         batch_size=batch_size,
-                        shuffle=True,
-                        drop_last=True,
+                        shuffle=False,
+                        sampler=permutation,
                         )
 validation_loader = DataLoader(dataset=validation_data,
                         batch_size=batch_size,
@@ -155,10 +164,11 @@ loss_fn = nn.CrossEntropyLoss()
 decay_params = []
 no_decay_params = []
 for name, param in model.named_parameters():
-    if "bias" in name or "norm" in name:
+    if "b_" in name or "norm" in name or "embed" in name:
         no_decay_params.append(param)
     else:
         decay_params.append(param)
+print(decay_params, no_decay_params)
 optimizer = torch.optim.AdamW(
     params=[
         {
@@ -172,7 +182,12 @@ optimizer = torch.optim.AdamW(
     ],
     betas=[0.9, 0.95],
     eps=1e-8,
+    lr=peak_lr
 )
+if using_checkpoint:
+    with open(checkpoint.optim_path, "rb") as f:
+        state_dict = torch.load(f)
+    optimizer.load_state_dict(state_dict)
 
 scheduler = make_lr_scheduler(
     optimizer=optimizer,
@@ -180,6 +195,7 @@ scheduler = make_lr_scheduler(
     warmup=warmup,
     decay=decay,
     final=final_lr_proportion,
+    peak_lr=peak_lr,
     start_step=checkpoint.tokens_seen if using_checkpoint else -1
 )
 scaler = torch.amp.GradScaler(device=device)
@@ -236,7 +252,8 @@ while checkpoint.tokens_seen < total_tokens:
             optimizer.zero_grad()
             grad_batches_accumulated = 0
             checkpoint.tokens_seen += grad_acc_batches*batch_size*context_length
-        total_loss += loss*grad_acc_batches
+            checkpoint.total_steps += 1
+        total_loss += loss.detach()*grad_acc_batches
         batches_accumulated += 1
         if (batch_idx+1)%validate_freq==0:
             train_loss = total_loss.item()/batches_accumulated
@@ -252,10 +269,6 @@ while checkpoint.tokens_seen < total_tokens:
                                        use_amp=use_amp,
                                        )
             
-            if validation_loss < best_val_loss:
-                best_val_loss = validation_loss
-                torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
-                checkpoint.save(f"checkpoints/{run_name}_best_model.json")
             validation_ppl = math.exp(validation_loss)
             checkpoint.validation_loss = validation_loss
             checkpoint.train_loss = train_loss
@@ -272,11 +285,25 @@ while checkpoint.tokens_seen < total_tokens:
                 },
                 step = checkpoint.tokens_seen
             )
+            if validation_loss < best_val_loss:
+                best_val_loss = validation_loss
+                torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
+                torch.save(optimizer.state_dict(), f"models/{run_name}_best_optim.pt")
+                checkpoint.model_path = f"models/{run_name}_best_model.pt"
+                checkpoint.optim_path = f"models/{run_name}_best_optim.pt"
+                checkpoint.save(f"checkpoints/{run_name}_best_model.json")
             total_loss = torch.tensor(0.0).to(device)
             batches_accumulated = 0
             train_start_time = perf_counter()
+            torch.save(model.state_dict(), f"models/{run_name}_model.pt")
+            torch.save(optimizer.state_dict(), f"models/{run_name}_optim.pt")
+            checkpoint.model_path = f"models/{run_name}_model.pt"
+            checkpoint.optim_path = f"models/{run_name}_optim.pt"
+            checkpoint.save(f"checkpoints/{run_name}_model.json")
         if checkpoint.tokens_seen >= total_tokens:
             break
+    checkpoint.current_epoch += 1
+    train_loader.sampler = full_permutation
 
 model.load_state_dict(torch.load(f"models/{run_name}_best_model.pt", map_location=device))
 test_loss = evaluate(model=model,

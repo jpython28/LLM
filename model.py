@@ -1,5 +1,3 @@
-"""Contains class ScribeLM, a transformer-based language model with multiheaded attention"""
-
 import torch
 import math
 from torch import nn
@@ -130,7 +128,7 @@ class SmallLanguageModel(nn.Module):
                 )
             assert attn_out.shape == (batch_size, self.h, seq_len, self.d_v)
             
-            attn_out = attn_out.reshape(batch_size, seq_len, self.d_v*self.h)
+            attn_out = attn_out.transpose(-2, -3).reshape(batch_size, seq_len, -1)
             assert attn_out.shape == (batch_size, seq_len, self.d_v*self.h)
 
             hidden_state = hidden_state + attn_out @ self.w_o[layer_idx, :, :].unsqueeze(0)

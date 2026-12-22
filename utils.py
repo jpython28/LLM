@@ -24,7 +24,7 @@ def model_summary(model: nn.Module, show_parameters: bool=False):
             summary += f"{name}: {param.numel():,}\n"
     return summary
 
-def make_lr_scheduler(optimizer: torch.optim.Optimizer, num_steps: int, warmup: float, decay: float, final: float, start_step: int=-1):
+def make_lr_scheduler(optimizer: torch.optim.Optimizer, num_steps: int, warmup: float, decay: float, final: float, peak_lr: float, start_step: int=-1):
     assert warmup > 0 and warmup <= 1, "warmup must be proportion between 0 and 1"
     assert decay > 0 and decay <= 1, "decay must be proportion between 0 and 1"
     assert final > 0 and final <= 1, "final must be proportion between 0 and 1"
@@ -41,39 +41,47 @@ def make_lr_scheduler(optimizer: torch.optim.Optimizer, num_steps: int, warmup: 
             return (1-final)*(1-(step-warmup_steps-stable_steps)/decay_steps)+final
     if start_step != -1:
         for group in optimizer.param_groups:
-            group.setdefault("initial_lr", 0.0)
+            group.setdefault("initial_lr", peak_lr)
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda, last_epoch=start_step)
 
 class ModelCheckpoint:
-    def __init__(self, config: dict, model_path: str):
+    def __init__(self, config: dict, model_path: str, optim_path: str):
         self.config = config
         self.tokens_seen = 0
+        self.total_steps = 0
+        self.current_epoch = 0
         self.train_loss = None
         self.validation_loss = None
         self.train_ppl = None
         self.validation_ppl = None
         self.model_path = model_path
+        self.optim_path = optim_path
 
     def from_file(path: str):
         with open(path, "rb") as f:
             json_data = json.load(f)
-        new = ModelCheckpoint(json_data["config"])
+        new = ModelCheckpoint(json_data["config"], model_path=json_data["model_path"], optim_path=json_data["optim_path"])
         new.tokens_seen = json_data["tokens_seen"]
+        new.total_steps = json_data["total_steps"]
+        new.current_epoch = json_data["current_epoch"]
         new.train_loss = json_data["train_loss"]
         new.train_ppl = json_data["train_ppl"]
-        new.validation_loss_loss = json_data["validation_loss"]
+        new.validation_loss = json_data["validation_loss"]
         new.validation_ppl = json_data["validation_ppl"]
-        new.model_path = json_data["model_path"]
-
+        return new
+    
     def save(self, path: str):
         json_data = {
                         "config": self.config,
                         "tokens_seen": self.tokens_seen,
+                        "total_steps": self.total_steps,
+                        "current_epoch": self.current_epoch,
                         "train_loss": self.train_loss,
                         "train_ppl": self.train_ppl,
                         "validation_loss": self.validation_loss,
                         "validation_ppl": self.validation_ppl,
                         "model_path": self.model_path,
+                        "optim_path":self.optim_path
                     }
         with open(path, "w") as f:
             json.dump(json_data, f)

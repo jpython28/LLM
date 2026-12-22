@@ -11,7 +11,7 @@ train:
   batch_size: 16
   peak_lr: 0.001
   seed: 1738
-  validate_freq: 50
+  validate_freq: 1000
   validate_tokens: 1_000_000
   test_tokens: 10_000_000
   warmup: 0.05
