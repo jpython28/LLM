@@ -6,6 +6,7 @@ import wandb
 import yaml
 import argparse
 import os
+import uuid
 from torch import nn
 from model import SmallLanguageModel
 from data import WikiText103, OpenWebText
@@ -46,7 +47,7 @@ using_checkpoint = bool(args.checkpoint)
 if args.config:
     with open(args.config, "r") as f:
         config = yaml.safe_load(f)
-        checkpoint = ModelCheckpoint(config=config, model_path=f"models/{config["train"]["run_name"]}_best_model.pt", optim_path=f"models/{config["train"]["run_name"]}_best_optim.pt")
+        checkpoint = ModelCheckpoint(config=config, model_path=f"models/{config["train"]["run_name"]}_best_model.pt", optim_path=f"models/{config["train"]["run_name"]}_best_optim.pt", wandb_id=str(uuid.uuid4()))
 else:
     checkpoint = ModelCheckpoint.from_file(args.checkpoint)
     config = checkpoint.config
@@ -137,7 +138,7 @@ test_data = OpenWebText(
 
 if os.path.exists(f"data/{run_name}_openwebtext_permutation.pt"):
     full_permutation = torch.load(f"data/{run_name}_openwebtext_permutation.pt")
-    permutation = full_permutation[num_steps*grad_acc_batches-checkpoint.epochs*full_permutation.shape[0]:]
+    permutation = full_permutation[checkpoint.total_steps*grad_acc_batches*batch_size-checkpoint.current_epoch*full_permutation.shape[0]:]
 else:
     assert not using_checkpoint, "Cannot load checkpoint without saved permutation file"
     full_permutation = permutation = torch.randperm(len(train_data))
@@ -168,7 +169,6 @@ for name, param in model.named_parameters():
         no_decay_params.append(param)
     else:
         decay_params.append(param)
-print(decay_params, no_decay_params)
 optimizer = torch.optim.AdamW(
     params=[
         {
@@ -196,7 +196,7 @@ scheduler = make_lr_scheduler(
     decay=decay,
     final=final_lr_proportion,
     peak_lr=peak_lr,
-    start_step=checkpoint.tokens_seen if using_checkpoint else -1
+    start_step=checkpoint.total_steps if using_checkpoint else -1
 )
 scaler = torch.amp.GradScaler(device=device)
 use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
@@ -211,13 +211,13 @@ run = wandb.init(
     name=run_name,
     config=config,
     mode = "online" if use_wandb else "disabled",
+    id=checkpoint.wandb_id
 )
 
 print(model_summary(model))
 print(f"|{"Mode":^10}|{"Tokens":^20}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
 
 total_loss = torch.tensor(0.0).to(device)
-best_val_loss = checkpoint.validation_loss if checkpoint.validation_loss else float("inf")
 batches_accumulated = 0
 train_start_time = perf_counter()
 grad_batches_accumulated = 0
@@ -285,8 +285,8 @@ while checkpoint.tokens_seen < total_tokens:
                 },
                 step = checkpoint.tokens_seen
             )
-            if validation_loss < best_val_loss:
-                best_val_loss = validation_loss
+            if validation_loss < checkpoint.best_validation_loss:
+                checkpoint.best_validation_loss = validation_loss
                 torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
                 torch.save(optimizer.state_dict(), f"models/{run_name}_best_optim.pt")
                 checkpoint.model_path = f"models/{run_name}_best_model.pt"
@@ -303,7 +303,11 @@ while checkpoint.tokens_seen < total_tokens:
         if checkpoint.tokens_seen >= total_tokens:
             break
     checkpoint.current_epoch += 1
-    train_loader.sampler = full_permutation
+    train_loader = DataLoader(dataset=train_data,
+                              batch_size=batch_size,
+                              shuffle=False,
+                              sampler=full_permutation,
+                              )
 
 model.load_state_dict(torch.load(f"models/{run_name}_best_model.pt", map_location=device))
 test_loss = evaluate(model=model,
@@ -325,7 +329,7 @@ artifact = wandb.Artifact(
     name=f"{run_name}-model",
     type="model",
     metadata={
-        "best_validation_loss": best_val_loss,
+        "best_validation_loss": checkpoint.best_validation_loss,
         "test_loss": test_loss,
         "test_perplexity": test_ppl,
     },

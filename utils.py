@@ -45,7 +45,7 @@ def make_lr_scheduler(optimizer: torch.optim.Optimizer, num_steps: int, warmup: 
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda, last_epoch=start_step)
 
 class ModelCheckpoint:
-    def __init__(self, config: dict, model_path: str, optim_path: str):
+    def __init__(self, config: dict, model_path: str, optim_path: str, wandb_id: str):
         self.config = config
         self.tokens_seen = 0
         self.total_steps = 0
@@ -54,8 +54,10 @@ class ModelCheckpoint:
         self.validation_loss = None
         self.train_ppl = None
         self.validation_ppl = None
+        self.best_validation_loss = float("inf")
         self.model_path = model_path
         self.optim_path = optim_path
+        self.wandb_id = wandb_id
 
     def from_file(path: str):
         with open(path, "rb") as f:
@@ -68,6 +70,8 @@ class ModelCheckpoint:
         new.train_ppl = json_data["train_ppl"]
         new.validation_loss = json_data["validation_loss"]
         new.validation_ppl = json_data["validation_ppl"]
+        new.best_validation_loss = json_data["best_validation_loss"]
+        new.wandb_id = json_data["wandb_id"]
         return new
     
     def save(self, path: str):
@@ -80,8 +84,10 @@ class ModelCheckpoint:
                         "train_ppl": self.train_ppl,
                         "validation_loss": self.validation_loss,
                         "validation_ppl": self.validation_ppl,
+                        "best_validation_loss": self.best_validation_loss,
                         "model_path": self.model_path,
-                        "optim_path":self.optim_path
+                        "optim_path":self.optim_path,
+                        "wandb_id": self.wandb_id
                     }
         with open(path, "w") as f:
             json.dump(json_data, f)
