@@ -68,7 +68,7 @@ class LLMDataset(Dataset):
     def __getitem__(self, idx):
         return self.data[idx*self.context_length:idx*self.context_length+self.context_length].long(), self.data[idx*self.context_length+1:idx*self.context_length+self.context_length+1].long()
 
-
+### DEPRECATED DO NOT USE ###
 class WikiText103(LLMDataset):
     def __init__(self, split: str, context_length: int, vocab_size: int, run_name: str):
         super().__init__(

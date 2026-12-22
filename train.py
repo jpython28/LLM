@@ -11,7 +11,7 @@ from model import SmallLanguageModel
 from data import WikiText103, OpenWebText
 from torch.utils.data import DataLoader
 from time import perf_counter
-from utils import model_summary, format_number, make_lr_scheduler
+from utils import model_summary, format_number, make_lr_scheduler, ModelCheckpoint
 
 def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, device: str, num_tokens: int, autocast_dtype=torch.float16, use_amp=False) -> float:
     was_training = model.training
@@ -36,11 +36,20 @@ def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, devic
     return total_loss/total_batches
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--config", required=True)
-parser.add_argument("--model", required=False)
+parser.add_argument("--config", required=False)
+parser.add_argument("--checkpoint", required=False)
 args = parser.parse_args()
-with open(args.config, "r") as f:
-    config = yaml.safe_load(f)
+
+assert bool(args.config) ^ bool(args.checkpoint), "You must pass either a config or a checkpoint, but not both."
+using_checkpoint = bool(args.checkpoint)
+
+if args.config:
+    with open(args.config, "r") as f:
+        config = yaml.safe_load(f)
+        checkpoint = ModelCheckpoint(config=config, model_path=f"models/{config["train"]["run_name"]}_best_model.pt")
+else:
+    checkpoint = ModelCheckpoint.from_file(args.checkpoint)
+    config = checkpoint.config
 
 wandb_config_path = os.path.abspath(os.path.dirname(__file__))+"/configs/wandb.yaml"
 if os.path.exists(wandb_config_path):
@@ -74,6 +83,10 @@ d_model = config["model"]["d_model"]
 d_feedforward = config["model"]["d_feedforward"]
 num_heads = config["model"]["num_heads"]
 
+torch.manual_seed(seed)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed_all(seed)
+
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Device: {device}")
 print("\n".join([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]))
@@ -88,20 +101,18 @@ model = SmallLanguageModel(context_length=context_length,
                 )
 if not os.path.exists("models"):
     os.mkdir("models")
-if args.model:
-    with open(args.model, "rb") as f:
+if not os.path.exists("checkpoints"):
+    os.mkdir("checkpoints")
+if using_checkpoint:
+    with open(checkpoint.model_path, "rb") as f:
         loaded_state_dict = torch.load(f, map_location=device)
     model.load_state_dict(loaded_state_dict)
 model.to(device)
 
-if total_tokens == "optimal":
+if not using_checkpoint and total_tokens == "optimal":
     total_tokens = model.trainable_params*20
 
 num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))+1
-
-torch.manual_seed(seed)
-if torch.cuda.is_available():
-    torch.cuda.manual_seed_all(seed)
 
 if not os.path.exists("tokenizers"):
     os.mkdir("tokenizers") 
@@ -130,23 +141,46 @@ train_loader = DataLoader(dataset=train_data,
                         )
 validation_loader = DataLoader(dataset=validation_data,
                         batch_size=batch_size,
-                        shuffle=True,
+                        shuffle=False,
                         drop_last=True,
                         )
 test_loader = DataLoader(dataset=test_data,
                         batch_size=batch_size,
-                        shuffle=True,
+                        shuffle=False,
                         drop_last=True,
                         )
 
 loss_fn = nn.CrossEntropyLoss()
-optimizer = torch.optim.AdamW(model.parameters(), lr=peak_lr)
-scheduler =make_lr_scheduler(
+
+decay_params = []
+no_decay_params = []
+for name, param in model.named_parameters():
+    if "bias" in name or "norm" in name:
+        no_decay_params.append(param)
+    else:
+        decay_params.append(param)
+optimizer = torch.optim.AdamW(
+    params=[
+        {
+            "params": decay_params,
+            "weight_decay": 0.1,
+        },
+        {
+            "params": no_decay_params,
+            "weight_decay": 0.0,
+        }
+    ],
+    betas=[0.9, 0.95],
+    eps=1e-8,
+)
+
+scheduler = make_lr_scheduler(
     optimizer=optimizer,
     num_steps=num_steps,
     warmup=warmup,
     decay=decay,
     final=final_lr_proportion,
+    start_step=checkpoint.tokens_seen if using_checkpoint else -1
 )
 scaler = torch.amp.GradScaler(device=device)
 use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
@@ -164,19 +198,16 @@ run = wandb.init(
 )
 
 print(model_summary(model))
-print(f"|{"Mode":^10}|{"Tokens":^20}|{"Epoch":^10}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
+print(f"|{"Mode":^10}|{"Tokens":^20}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
 
-total_tokens_seen = 0
 total_loss = 0
-total_epochs = 0
-best_val_loss = model.validation_loss
+best_val_loss = checkpoint.validation_loss if checkpoint.validation_loss else float("inf")
 batches_accumulated = 0
 train_start_time = perf_counter()
 grad_batches_accumulated = 0
 model.train()
 
-while total_tokens_seen < total_tokens:
-    total_epochs += 1
+while checkpoint.tokens_seen < total_tokens:
     for batch_idx, data in enumerate(train_loader):
         x, y = data
         x, y = x.to(device), y.to(device)
@@ -204,14 +235,13 @@ while total_tokens_seen < total_tokens:
             scheduler.step()
             optimizer.zero_grad()
             grad_batches_accumulated = 0
-            total_tokens_seen += grad_acc_batches*batch_size*context_length
-            model.tokens_seen += grad_acc_batches*batch_size*context_length
+            checkpoint.tokens_seen += grad_acc_batches*batch_size*context_length
         total_loss += loss.item()*grad_acc_batches
         batches_accumulated += 1
         if (batch_idx+1)%validate_freq==0:
             train_loss = total_loss/batches_accumulated
             train_ppl = math.exp(train_loss)
-            print(f"|{"TRAIN":^10}|{f"{format_number(total_tokens_seen)}/{format_number(total_tokens)}":^20}|{total_epochs:^10}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|{round(scheduler.get_last_lr()[0], 8):^10}|")
+            print(f"|{"TRAIN":^10}|{f"{format_number(checkpoint.tokens_seen)}/{format_number(total_tokens)}":^20}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|{round(scheduler.get_last_lr()[0], 8):^10}|")
             validation_start_time = perf_counter()
             validation_loss = evaluate(model=model,
                                        dataloader=validation_loader,
@@ -221,13 +251,17 @@ while total_tokens_seen < total_tokens:
                                        autocast_dtype=autocast_dtype,
                                        use_amp=use_amp,
                                        )
-            model.validation_loss = torch.tensor(validation_loss, dtype=torch.float)
-            model.train_loss = torch.tensor(train_loss, dtype=torch.float)
+            
             if validation_loss < best_val_loss:
                 best_val_loss = validation_loss
                 torch.save(model.state_dict(), f"models/{run_name}_best_model.pt")
+                checkpoint.save(f"checkpoints/{run_name}_best_model.json")
             validation_ppl = math.exp(validation_loss)
-            print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{"":^10}|{round(validation_loss, 5):^10}|{format_number(validation_ppl):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|{"":^10}|")
+            checkpoint.validation_loss = validation_loss
+            checkpoint.train_loss = train_loss
+            checkpoint.validation_ppl = validation_ppl
+            checkpoint.train_ppl = train_ppl
+            print(f"|{"VALID":^10}|{"":^20}|{"":^10}|{round(validation_loss, 5):^10}|{format_number(validation_ppl):^20}|{f"{round(perf_counter()-validation_start_time, 2)} s":^15}|{"":^10}|")
             run.log(
                 {
                     "train/loss": train_loss,
@@ -236,12 +270,12 @@ while total_tokens_seen < total_tokens:
                     "validation/perplexity": min(validation_ppl, 100_000),
                     "lr": scheduler.get_last_lr()[0],
                 },
-                step = total_tokens_seen
+                step = checkpoint.tokens_seen
             )
             total_loss = 0.0
             batches_accumulated = 0
             train_start_time = perf_counter()
-        if total_tokens_seen >= total_tokens:
+        if checkpoint.tokens_seen >= total_tokens:
             break
 
 model.load_state_dict(torch.load(f"models/{run_name}_best_model.pt", map_location=device))
@@ -258,7 +292,7 @@ test_ppl = math.exp(test_loss)
 run.summary["test/loss"] = test_loss
 run.summary["test/perplexity"] = test_ppl
 
-print(f"|{"TEST":^10}|{"":^20}|{"":^10}|{"":^10}|{round(test_loss, 5):^10}|{round(test_ppl, 5):^20}|{"":^15}|")
+print(f"|{"TEST":^10}|{"":^20}|{"":^10}|{round(test_loss, 5):^10}|{round(test_ppl, 5):^20}|{"":^15}|")
 
 artifact = wandb.Artifact(
     name=f"{run_name}-model",
@@ -270,5 +304,6 @@ artifact = wandb.Artifact(
     },
 )
 artifact.add_file(f"models/{run_name}_best_model.pt")
+artifact.add_file(f"checkpoints/{run_name}_best_model.json")
 run.log_artifact(artifact)
 run.finish()

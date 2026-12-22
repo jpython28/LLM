@@ -37,7 +37,8 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
    - Decided to increase context length to 1024 (from 512) to improve output cohesiveness. This caused the amount of VRAM necessary for training to outgrow my consumer GPU. Instead switching to cloud compute, which would deviate from the goal of the project, I implemented gradient accumulation to reduce VRAM usage.
    - Decided that WikiText-103 data was not diverse enough for a chat model, as it is solely composed of wikipedia article.
    - Switched to OpenWebText, a collection of over 10 million HTML pages, scraped from URLs on Reddit.
-   - Decided that peak LR of 0.0003 was too conservative for am odel of this size, and increased to 0.001
+   - Decided that peak LR of 0.0003 was too conservative for am odel of this size, and increased to 0.001.
+   - Switched from `OneCycleLR` to custom warmup-stable-decay scheduler to support a longer training run.
 - ### Second Configuration
   - BPE tokenizer trained on train split of dataset
   - 12 layers

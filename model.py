@@ -1,25 +1,11 @@
 """Contains class ScribeLM, a transformer-based language model with multiheaded attention"""
 
 import torch
+import math
 from torch import nn
 from torch.nn.parameter import Parameter
-import math
 
 class SmallLanguageModel(nn.Module):
-    """Decoder-only transformer (LLM) with multiheaded attention.
-
-    Implemented from scratch without nn.MultiheadAttention or any of pytorch's nn.Transformer layers,
-    to study the transformer architecture.
-    Implements post-normalization, sinusoidal positional encodings, and causal masking
-
-    Args:
-        context_length (int): Maximum size of context window
-        vocab_size (int): Size of model's token vocabulary
-        n (int): Number of attention layers
-        d_model (int): Embedding dimension size
-        d_ff (int): Feedforward layer hidden dimension size
-        h (int): Number of attention heads per layer
-    """
     def __init__(self,
                  context_length: int,
                  vocab_size: int,
@@ -49,18 +35,41 @@ class SmallLanguageModel(nn.Module):
             self.positional_encodings[pos, ::2] = torch.sin(pos / 10_000 ** (even_indices / self.d_model))
             self.positional_encodings[pos, 1::2] = torch.cos(pos / 10_000 ** (even_indices / self.d_model))
 
-        self.register_buffer("attn_mask", torch.triu(torch.ones((1, 1, self.context_length, self.context_length)), diagonal=1).bool())
-        self.register_buffer("train_loss", torch.tensor(torch.inf, dtype=torch.float))
-        self.register_buffer("validation_loss", torch.tensor(torch.inf, dtype=torch.float))
-        self.register_buffer("tokens_seen", torch.tensor(0, dtype=torch.int))
-
         self.embedding = nn.Embedding(self.vocab_size, self.d_model)
-        #nn.init.xavier_uniform_(self.embedding.weight)
+        self.embedding.weight = nn.init.normal_(
+            tensor = self.embedding.weight,
+            mean=0.0,
+            std=0.02
+        )
         
-        self.w_qkv = Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_model, 3*self.h*self.d_k)))
-        self.w_o =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_model, self.d_model)))
-        self.ff_1 =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_model, self.d_ff)))
-        self.ff_2 =  Parameter(nn.init.xavier_uniform_(torch.empty(self.n, self.d_ff, self.d_model)))
+        self.w_qkv = Parameter(
+            data=nn.init.normal_(
+                tensor=torch.empty(self.n, self.d_model, 3*self.h*self.d_k),
+                mean=0.0,
+                std=0.02
+            )
+        )
+        self.w_o =  Parameter(
+            data=nn.init.normal_(
+                tensor=torch.empty(self.n, self.d_model, self.d_model),
+                mean=0.0,
+                std=0.02/math.sqrt(2.0*self.n)
+            )
+        )
+        self.ff_1 =  Parameter(
+            data=nn.init.normal_(
+                tensor=torch.empty(self.n, self.d_model, self.d_ff),
+                mean=0.0,
+                std=0.02
+            )
+        )
+        self.ff_2 =  Parameter(
+            data=nn.init.normal_(
+                tensor=torch.empty(self.n, self.d_ff, self.d_model),
+                mean=0.0,
+                std=0.02/math.sqrt(2.0*self.n)
+            )
+        )
         self.b_1 =  Parameter(torch.zeros((self.n, self.d_ff), requires_grad=True))
         self.b_2 =  Parameter(torch.zeros((self.n, self.d_model), requires_grad=True))
         self.layernorm_1 = nn.ModuleList([nn.LayerNorm(self.d_model) for _ in range(self.n)])
@@ -83,7 +92,7 @@ class SmallLanguageModel(nn.Module):
         batch_size = tokens.shape[0]
         seq_len = tokens.shape[-1]
 
-        hidden_state = self.embedding(tokens)
+        hidden_state = self.embedding(tokens)*math.sqrt(self.d_model)
         assert hidden_state.shape == (batch_size, seq_len, self.d_model)
 
         hidden_state = torch.add(hidden_state, self.positional_encodings[:seq_len])
@@ -110,7 +119,7 @@ class SmallLanguageModel(nn.Module):
                         dropout_p=0.0,
                         is_causal=True,
                     )
-            except:
+            except RuntimeError:
                 print("ERROR: Flash Attention could not be forced.")
                 attn_out = nn.functional.scaled_dot_product_attention(
                     query=q,
@@ -121,7 +130,7 @@ class SmallLanguageModel(nn.Module):
                 )
             assert attn_out.shape == (batch_size, self.h, seq_len, self.d_v)
             
-            attn_out = attn_out.transpose(-2, -3).view(batch_size, seq_len, -1)
+            attn_out = attn_out.reshape(batch_size, seq_len, self.d_v*self.h)
             assert attn_out.shape == (batch_size, seq_len, self.d_v*self.h)
 
             hidden_state = hidden_state + attn_out @ self.w_o[layer_idx, :, :].unsqueeze(0)
