@@ -39,6 +39,9 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
    - Switched to OpenWebText, a collection of over 10 million HTML pages, scraped from URLs on Reddit.
    - Decided that peak LR of 0.0003 was too conservative for am odel of this size, and increased to 0.001.
    - Switched from `OneCycleLR` to custom warmup-stable-decay scheduler to support a longer training run.
+   - Changed AdamW hyperparameters to standards for LLMs.
+   - Changed weight initialization to normal distribution with standard STDs
+   - Changed checkpointing structure
 - ### Second Configuration
   - BPE tokenizer trained on train split of dataset
   - 12 layers
