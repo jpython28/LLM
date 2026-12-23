@@ -12,8 +12,8 @@ train:
   peak_lr: 0.001
   seed: 1738
   validate_freq: 1000
-  validate_tokens: 25_000_000
-  test_tokens: 25_000_000
+  validate_tokens: 5_000_000
+  test_tokens: 5_000_000
   warmup: 0.05
   decay: 0.20
   final_lr_proportion: 0.1
