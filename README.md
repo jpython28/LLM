@@ -42,6 +42,7 @@ The goal of ChatSLM is to design and train an SLM that is capable of basic conve
    - Changed AdamW hyperparameters to standards for LLMs.
    - Changed weight initialization to normal distribution with standard STDs.
    - Changed checkpointing structure so LR schedule can be resumed properly.
+   - Started logging runs to Weights and Biases
 - ### Second Configuration
   - BPE tokenizer trained on train split of dataset
   - 12 layers

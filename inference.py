@@ -21,11 +21,6 @@ with open(args.config, "r") as f:
     config = yaml.safe_load(f)
 
 run_name = config["train"]["run_name"]
-batch_size = config["train"]["batch_size"]
-lr = config["train"]["lr"]
-seed = config["train"]["seed"]
-validate_freq = config["train"]["validate_freq"]
-warmup_pct = config["train"]["warmup_pct"]
 context_length = config["model"]["context_length"]
 vocab_size = config["model"]["vocab_size"]
 num_layers = config["model"]["num_layers"]
@@ -57,6 +52,11 @@ print(model_summary(model))
 
 while len(tokens) < int(args.tokens):
     probs = model(torch.tensor(tokens, dtype=torch.int).to(device))[0, -1, :]
-    tokens.append(torch.multinomial(torch.softmax(probs/float(args.temp), dim=-1), 1)[0])
+    for idx in tokens:
+        probs[idx] = probs[idx]*0.9
+    token = torch.multinomial(torch.softmax(probs/float(args.temp), dim=-1), 1)[0]
+    if tokenizer.decode([token], skip_special_tokens=False) == "<|endoftext|>":
+        break
+    tokens.append(token)
 
-print(tokenizer.decode(tokens))
+print(tokenizer.decode(tokens, skip_special_tokens=False))

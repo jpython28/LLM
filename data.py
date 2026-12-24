@@ -140,3 +140,89 @@ class OpenWebText(LLMDataset):
                     for text in batch["text"]:
                         f.write(text+"<|endoftext|>\n")
         self.train_and_tokenize("data/openwebtext")
+
+class DollyChatDataset(Dataset):
+    def __init__(self, split: str, tokenizer_path: str, context_length: int, vocab_size: int, run_name: str, train_proportion: float=0.95, validation_proportion: float=0.025, user_token="<|user|>", assisant_token="<|assistant|>", end_token="<|end|>"):
+        super().__init__()
+        self.split = split
+        self.vocab_size = vocab_size
+        self.context_length = context_length
+        self.tokenizer_path = tokenizer_path
+        self.run_name = run_name
+        self.input_save_path = f"data/{self.run_name}_dolly_{split}_inputs.pt"
+        self.label_save_path = f"data/{self.run_name}_dolly_{split}_labels.pt"
+        self.tokenizer = Tokenizer.from_file(self.tokenizer_path)
+        self.user_token = user_token
+        self.assistant_token = assisant_token
+        self.end_token = end_token
+        assert len(self.tokenizer.encode(self.user_token).ids) == 1, "user token not in tokenizer vocaabulary"
+        assert len(self.tokenizer.encode(self.assistant_token).ids) == 1, "assistant token not in tokenizer vocaabulary"
+        assert len(self.tokenizer.encode(self.end_token).ids) == 1, "end token not in tokenizer vocaabulary"
+        self.user_token_id = self.tokenizer.encode(self.user_token).ids[0]
+        self.assistant_token_id = self.tokenizer.encode(self.assistant_token).ids[0]
+        self.end_token_id = self.tokenizer.encode(self.end_token).ids[0]
+
+        if os.path.exists(self.input_save_path) and os.path.exists(self.label_save_path):
+            print("Found pre-processed dataset. Loading it now...")
+            with open(self.input_save_path, "rb") as f:
+                self.inputs = torch.load(f)
+            with open(self.label_save_path, "rb") as f:
+                self.labels = torch.load(f)
+        else:
+            dataset = load_dataset("databricks/databricks-dolly-15k")
+            chat_texts = []
+            if self.split == "train":
+                split_data = dataset["train"][:int(len(dataset["train"])*train_proportion)]
+            elif self.split == "validation":
+                dataset["train"][int(len(dataset["train"])*train_proportion):int(len(dataset["train"])*(train_proportion+validation_proportion))]
+            elif self.split == "test":
+                dataset["train"][int(len(dataset["train"])*(train_proportion+validation_proportion)):]
+            else:
+                raise Exception("Split must be either \"train\", \"validation\", or \"test\".")
+            for chat_data in split_data:
+                if chat_data["category"] not in ["summarization", "information_extraction"]:
+                    chat_text = self._format_chat(chat_data)
+                    chat_texts.append(chat_text)
+            self.inputs = []
+            self.labels = []
+            self.masks = []
+            for text in chat_texts:
+                tokenized_text = self.tokenizer.encode(text).ids
+                if len(tokenized_text) <= self.context_length+1:
+                    new_input, new_label, new_mask = self.parse_tokenized_chat(tokenized_text)
+                    self.inputs.append(new_input)
+                    self.labels.append(new_label)
+                    self.masks.append(new_mask)
+            self.inputs = torch.nn.utils.rnn.pad_sequence(self.inputs, batch_first=True)
+            self.labels = torch.nn.utils.rnn.pad_sequence(self.labels, batch_first=True)
+            self.masks = torch.nn.utils.rnn.pad_sequence(self.masks, batch_first=True, padding_value=True)
+            self.labels[self.masks[:, 1:]] = -1
+            torch.save(self.inputs, self.input_save_path)
+            torch.save(self.labels, self.label_save_path)
+    
+    def parse_tokenized_chat(self, tokenized_chat: torch.Tensor):
+        assert len(tokenized_chat) <= self.context_length + 1, "tokenized_chat must be of length context_length+1 or less"
+        parsed_input = torch.tensor(tokenized_chat[:-1], dtype=torch.int32)
+        parsed_label = torch.tensor(tokenized_chat[1:], dtype=torch.int32)
+        mask = []
+        is_masking = False
+        for token in tokenized_chat:
+            if token == self.user_token_id:
+                is_masking = True
+                mask.append(True)
+            elif token == self.assistant_token_id:
+                is_masking = False
+                mask.append(True)
+            else:
+                mask.append(is_masking)
+        parsed_mask = torch.tensor(mask, dtype=torch.bool)
+        return parsed_input, parsed_label, parsed_mask
+
+    def _format_chat(self, chat_data: dict):
+        return self.user_token+chat_data["instruction"]+self.end_token+self.assistant_token+chat_data["response"]+self.end_token
+    
+    def __len__(self):
+        return len(self.inputs)
+    
+    def __getitem__(self, idx):
+        return self.inputs[idx], self.labels[idx]

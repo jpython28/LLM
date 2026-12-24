@@ -9,7 +9,7 @@ import os
 import uuid
 from torch import nn
 from model import SmallLanguageModel
-from data import WikiText103, OpenWebText
+from data import WikiText103, OpenWebText, DollyChatDataset
 from torch.utils.data import DataLoader
 from time import perf_counter
 from utils import model_summary, format_number, make_lr_scheduler, ModelCheckpoint
@@ -39,18 +39,29 @@ def evaluate(model: nn.Module, dataloader: DataLoader, loss_fn: nn.Module, devic
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", required=False)
 parser.add_argument("--checkpoint", required=False)
+parser.add_argument("--post_train", required=False, action="store_true")
 args = parser.parse_args()
 
-assert bool(args.config) ^ bool(args.checkpoint), "You must pass either a config or a checkpoint, but not both."
-using_checkpoint = bool(args.checkpoint)
-
-if args.config:
+if bool(args.config) and bool(args.checkpoint):
+    assert bool(args.post_train), "If you pass both a config and checkpoint, you must also use flag --post_train"
+    using_checkpoint = False
+    post_training = True
+    checkpoint = ModelCheckpoint.from_file(args.checkpoint)
+    checkpoint.reset_for_post_train()
+    with open(args.config, "r") as f:
+        config = yaml.safe_load(f)
+elif args.config:
     with open(args.config, "r") as f:
         config = yaml.safe_load(f)
         checkpoint = ModelCheckpoint(config=config, model_path=f"models/{config["train"]["run_name"]}_best_model.pt", optim_path=f"models/{config["train"]["run_name"]}_best_optim.pt", wandb_id=str(uuid.uuid4()))
-else:
+    using_checkpoint, post_training = False, False
+elif args.checkpoint:
     checkpoint = ModelCheckpoint.from_file(args.checkpoint)
     config = checkpoint.config
+    using_checkpoint = True
+    post_training = False
+else:
+    raise RuntimeError("You must pass a config or checkpoint")
 
 wandb_config_path = os.path.abspath(os.path.dirname(__file__))+"/configs/wandb.yaml"
 if os.path.exists(wandb_config_path):
@@ -104,7 +115,7 @@ if not os.path.exists("models"):
     os.mkdir("models")
 if not os.path.exists("checkpoints"):
     os.mkdir("checkpoints")
-if using_checkpoint:
+if using_checkpoint or post_training:
     with open(checkpoint.model_path, "rb") as f:
         loaded_state_dict = torch.load(f, map_location=device)
     model.load_state_dict(loaded_state_dict)
@@ -113,41 +124,41 @@ model.to(device)
 if not using_checkpoint and total_tokens == "optimal":
     total_tokens = model.trainable_params*20
 
-num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))+1
-
 if not os.path.exists("tokenizers"):
     os.mkdir("tokenizers") 
-train_data = OpenWebText(
+train_data = DollyChatDataset(
                     split="train",
                     context_length=context_length,
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
-validation_data = OpenWebText(
+validation_data = DollyChatDataset(
                     split="validation",
                     context_length=context_length,
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
-test_data = OpenWebText(
+test_data = DollyChatDataset(
                     split="test",
                     context_length=context_length,
                     vocab_size=vocab_size,
                     run_name=run_name
                     )
 
-if os.path.exists(f"data/{run_name}_openwebtext_permutation.pt"):
-    full_permutation = torch.load(f"data/{run_name}_openwebtext_permutation.pt")
-    permutation = full_permutation[checkpoint.total_steps*grad_acc_batches*batch_size-checkpoint.current_epoch*full_permutation.shape[0]:]
-else:
-    assert not using_checkpoint, "Cannot load checkpoint without saved permutation file"
-    full_permutation = permutation = torch.randperm(len(train_data))
-    torch.save(permutation, f"data/{run_name}_openwebtext_permutation.pt")
+num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))+1
+if isinstance(train_data, OpenWebText):
+    if os.path.exists(f"data/{run_name}_openwebtext_permutation.pt"):
+        full_permutation = torch.load(f"data/{run_name}_openwebtext_permutation.pt")
+        permutation = full_permutation[checkpoint.total_steps*grad_acc_batches*batch_size-checkpoint.current_epoch*full_permutation.shape[0]:]
+    else:
+        assert not using_checkpoint, "Cannot load checkpoint without saved permutation file"
+        full_permutation = permutation = torch.randperm(len(train_data))
+        torch.save(permutation, f"data/{run_name}_openwebtext_permutation.pt")
 
 train_loader = DataLoader(dataset=train_data,
                         batch_size=batch_size,
                         shuffle=False,
-                        sampler=permutation,
+                        sampler=permutation if isinstance(train_data, OpenWebText) else None,
                         )
 validation_loader = DataLoader(dataset=validation_data,
                         batch_size=batch_size,
@@ -160,7 +171,7 @@ test_loader = DataLoader(dataset=test_data,
                         drop_last=True,
                         )
 
-loss_fn = nn.CrossEntropyLoss()
+loss_fn = nn.CrossEntropyLoss(ignore_index=-1)
 
 decay_params = []
 no_decay_params = []
@@ -220,6 +231,7 @@ print(f"|{"Mode":^10}|{"Tokens":^20}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Ti
 
 total_loss = torch.tensor(0.0).to(device)
 batches_accumulated = 0
+masked_tokens_accumulated = 0
 train_start_time = perf_counter()
 grad_batches_accumulated = 0
 model.train()
@@ -248,12 +260,14 @@ while checkpoint.tokens_seen < total_tokens:
                                             max_norm=1.0,
                                             )
                 optimizer.step()
+        masked_tokens_accumulated += torch.count_nonzero(y == -1)
         if grad_batches_accumulated >= grad_acc_batches:
             scheduler.step()
             optimizer.zero_grad()
             grad_batches_accumulated = 0
-            checkpoint.tokens_seen += grad_acc_batches*batch_size*context_length
+            checkpoint.tokens_seen += grad_acc_batches * batch_size * context_length - (masked_tokens_accumulated + grad_acc_batches * batch_size * (context_length-y.shape[-1]))
             checkpoint.total_steps += 1
+            masked_tokens_accumulated = 0
         total_loss += loss.detach()*grad_acc_batches
         batches_accumulated += 1
         if (batch_idx+1)%validate_freq==0:

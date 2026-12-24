@@ -1,6 +1,11 @@
 import torch
 import json
+import yaml
+import uuid
 from torch import nn
+from model import SmallLanguageModel
+from tokenizers import Tokenizer
+from pathlib import Path
 
 def format_number(num):
     if num >= 10**12:
@@ -90,3 +95,49 @@ class ModelCheckpoint:
                     }
         with open(path, "w") as f:
             json.dump(json_data, f)
+
+    def save_config(self, path: str):
+        with open(path, "w") as f:
+            yaml.safe_dump(self.config, f)
+
+    def reset_for_post_train(self):
+        self.tokens_seen = 0
+        self.total_steps = 0
+        self.current_epoch = 0
+        self.train_loss = None
+        self.validation_loss = None
+        self.train_ppl = None
+        self.validation_ppl = None
+        self.best_validation_loss = float("inf")
+        self.wandb_id = str(uuid.uuid4())
+
+def prepare_for_post_training(model_path: str, checkpoint_path: str, tokenizer_path: str, new_special_tokens: list=[]):
+    model_save_path = Path(model_path)
+    model_save_path = model_save_path.with_name(f"post_train_prep_{model_save_path.name}")
+    checkpoint_save_path = Path(checkpoint_path)
+    checkpoint_save_path = checkpoint_save_path.with_name(f"post_train_{checkpoint_save_path.name}")
+    tokenizer_save_path = Path(tokenizer_path)
+    tokenizer_save_path = tokenizer_save_path.with_name(f"post_train_{tokenizer_save_path.name}")
+    checkpoint = ModelCheckpoint.from_file(checkpoint_path)
+    config = checkpoint.config
+    model = SmallLanguageModel(
+        context_length=config["model"]["context_length"],
+        vocab_size=config["model"]["vocab_size"],
+        n=config["model"]["num_layers"],
+        d_model=config["model"]["d_model"],
+        d_ff=config["model"]["d_feedforward"],
+        h=config["model"]["num_heads"]
+    )
+    with open(model_path, "rb") as f:
+        state_dict = torch.load(f)
+    model.load_state_dict(state_dict)
+    tokenizer = Tokenizer.from_file(tokenizer_path)
+    tokenizer.add_special_tokens(new_special_tokens)
+    embedding = model.embedding.weight
+    new_embedding = torch.concat((embedding, torch.mean(embedding, dim=0).repeat((len(new_special_tokens), 1))), dim=0)
+    assert new_embedding.shape == (model.vocab_size+len(new_special_tokens), model.d_model)
+    model.vocab_size += len(new_special_tokens)
+    checkpoint.config["model"]["vocab_size"] += len(new_special_tokens)
+    checkpoint.save(str(checkpoint_save_path))
+    torch.save(model.state_dict(), str(model_save_path))
+    tokenizer.save(str(tokenizer_save_path))
