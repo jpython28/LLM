@@ -174,14 +174,14 @@ class DollyChatDataset(Dataset):
             if self.split == "train":
                 split_data = dataset["train"][:int(len(dataset["train"])*train_proportion)]
             elif self.split == "validation":
-                dataset["train"][int(len(dataset["train"])*train_proportion):int(len(dataset["train"])*(train_proportion+validation_proportion))]
+                split_data = dataset["train"][int(len(dataset["train"])*train_proportion):int(len(dataset["train"])*(train_proportion+validation_proportion))]
             elif self.split == "test":
-                dataset["train"][int(len(dataset["train"])*(train_proportion+validation_proportion)):]
+                split_data = dataset["train"][int(len(dataset["train"])*(train_proportion+validation_proportion)):]
             else:
                 raise Exception("Split must be either \"train\", \"validation\", or \"test\".")
-            for chat_data in split_data:
-                if chat_data["category"] not in ["summarization", "information_extraction"]:
-                    chat_text = self._format_chat(chat_data)
+            for idx in range(len(split_data["response"])):
+                if split_data["category"][idx] not in ["summarization", "information_extraction", "closed_qa"]:
+                    chat_text = self._format_chat(split_data["instruction"][idx], split_data["response"][idx])
                     chat_texts.append(chat_text)
             self.inputs = []
             self.labels = []
@@ -202,8 +202,8 @@ class DollyChatDataset(Dataset):
     
     def parse_tokenized_chat(self, tokenized_chat: torch.Tensor):
         assert len(tokenized_chat) <= self.context_length + 1, "tokenized_chat must be of length context_length+1 or less"
-        parsed_input = torch.tensor(tokenized_chat[:-1], dtype=torch.int32)
-        parsed_label = torch.tensor(tokenized_chat[1:], dtype=torch.int32)
+        parsed_input = torch.tensor(tokenized_chat[:-1], dtype=torch.long)
+        parsed_label = torch.tensor(tokenized_chat[1:], dtype=torch.long)
         mask = []
         is_masking = False
         for token in tokenized_chat:
@@ -218,8 +218,8 @@ class DollyChatDataset(Dataset):
         parsed_mask = torch.tensor(mask, dtype=torch.bool)
         return parsed_input, parsed_label, parsed_mask
 
-    def _format_chat(self, chat_data: dict):
-        return self.user_token+chat_data["instruction"]+self.end_token+self.assistant_token+chat_data["response"]+self.end_token
+    def _format_chat(self, instruction: str, response: str):
+        return self.user_token+instruction+self.end_token+self.assistant_token+response+self.end_token
     
     def __len__(self):
         return len(self.inputs)

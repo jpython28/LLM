@@ -12,6 +12,7 @@ parser.add_argument("-t", "--tokens", required=True)
 parser.add_argument("-m", "--model", required=True)
 parser.add_argument("--temp", required=True)
 parser.add_argument("--tokenizer", required=True)
+parser.add_argument("--topk", required=True)
 parser.add_argument("prompt")
 args = parser.parse_args()
 
@@ -51,10 +52,12 @@ tokens = tokenizer.encode(args.prompt).ids
 print(model_summary(model))
 
 while len(tokens) < int(args.tokens):
-    probs = model(torch.tensor(tokens, dtype=torch.int).to(device))[0, -1, :]
+    logits = model(torch.tensor(tokens, dtype=torch.int).to(device))[0, -1, :]
     for idx in tokens:
-        probs[idx] = probs[idx]*0.9
-    token = torch.multinomial(torch.softmax(probs/float(args.temp), dim=-1), 1)[0]
+        logits[idx] = logits[idx]*1.0
+    probs = torch.softmax(logits/float(args.temp), dim=-1)
+    top_k, top_k_idxs = probs.topk(int(args.topk))
+    token = top_k_idxs[torch.multinomial(top_k, 1)[0]]
     if tokenizer.decode([token], skip_special_tokens=False) == "<|endoftext|>":
         break
     tokens.append(token)

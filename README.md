@@ -1,7 +1,7 @@
 # ChatSLM
 A Small Language Model (SLM) is essentially the architecture of a Large Language Model (LLM) like those behind ChatGPT and Claude, scaled down to a size suitable for experimentation on a local PC.
 ## Goal
-The goal of ChatSLM is to design and train an SLM that is capable of basic conversation, entirely on a personal computer with a consumer GPU.
+The goal of ChatSLM is to design, train, and fine tune an SLM that is capable of basic conversation, entirely on a personal computer with a consumer GPU.
 ## Original Plan
 1. Build a transformer architecture from scratch.
 3. Train it on a suitably large corpus.

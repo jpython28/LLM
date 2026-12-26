@@ -7,6 +7,7 @@ import yaml
 import argparse
 import os
 import uuid
+import math
 from torch import nn
 from model import SmallLanguageModel
 from data import WikiText103, OpenWebText, DollyChatDataset
@@ -47,7 +48,6 @@ if bool(args.config) and bool(args.checkpoint):
     using_checkpoint = False
     post_training = True
     checkpoint = ModelCheckpoint.from_file(args.checkpoint)
-    checkpoint.reset_for_post_train()
     with open(args.config, "r") as f:
         config = yaml.safe_load(f)
 elif args.config:
@@ -76,8 +76,8 @@ else:
     wandb_entity = None
     wandb_project = None
 
+
 run_name = config["train"]["run_name"]
-total_tokens = config["train"]["num_tokens"]
 batch_size = config["train"]["batch_size"]
 peak_lr = config["train"]["peak_lr"]
 seed = config["train"]["seed"]
@@ -94,6 +94,15 @@ num_layers = config["model"]["num_layers"]
 d_model = config["model"]["d_model"]
 d_feedforward = config["model"]["d_feedforward"]
 num_heads = config["model"]["num_heads"]
+
+assert "num_epochs" in config["train"].keys() ^ "num_tokens", "Config must either contain num_epochs or num_tokens, not both."
+if "num_tokens" in config["train"].keys():
+    total_tokens = config["train"]["num_tokens"]
+    total_epochs = None
+else:
+    total_epochs = config["train"]["num_epochs"]
+    total_tokens = None
+
 
 torch.manual_seed(seed)
 if torch.cuda.is_available():
@@ -130,22 +139,28 @@ train_data = DollyChatDataset(
                     split="train",
                     context_length=context_length,
                     vocab_size=vocab_size,
-                    run_name=run_name
+                    run_name=run_name,
+                    tokenizer_path=f"tokenizers/post_train_slm_v2_tokenizer.json"
                     )
 validation_data = DollyChatDataset(
                     split="validation",
                     context_length=context_length,
                     vocab_size=vocab_size,
-                    run_name=run_name
+                    run_name=run_name,
+                    tokenizer_path=f"tokenizers/post_train_slm_v2_tokenizer.json"
                     )
 test_data = DollyChatDataset(
                     split="test",
                     context_length=context_length,
                     vocab_size=vocab_size,
-                    run_name=run_name
+                    run_name=run_name,
+                    tokenizer_path=f"tokenizers/post_train_slm_v2_tokenizer.json"
                     )
+if total_tokens:
+    num_steps = math.ceil(total_tokens/(grad_acc_batches*batch_size*context_length))
+else:
+    num_steps = total_epochs*math.ceil(len(train_data)/(batch_size*grad_acc_batches))
 
-num_steps = int(total_tokens/(grad_acc_batches*batch_size*context_length))+1
 if isinstance(train_data, OpenWebText):
     if os.path.exists(f"data/{run_name}_openwebtext_permutation.pt"):
         full_permutation = torch.load(f"data/{run_name}_openwebtext_permutation.pt")
@@ -227,7 +242,7 @@ run = wandb.init(
 )
 
 print(model_summary(model))
-print(f"|{"Mode":^10}|{"Tokens":^20}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
+print(f"|{"Mode":^10}|{"Tokens" if total_tokens else "Epoch":^20}|{"Batch":^10}|{"Loss":^10}|{"PPL":^20}|{"Time/Speed":^15}|{"LR":^10}|")
 
 total_loss = torch.tensor(0.0).to(device)
 batches_accumulated = 0
@@ -236,7 +251,7 @@ train_start_time = perf_counter()
 grad_batches_accumulated = 0
 model.train()
 
-while checkpoint.tokens_seen < total_tokens:
+while True:
     for batch_idx, data in enumerate(train_loader):
         x, y = data
         x, y = x.to(device), y.to(device)
@@ -260,7 +275,7 @@ while checkpoint.tokens_seen < total_tokens:
                                             max_norm=1.0,
                                             )
                 optimizer.step()
-        masked_tokens_accumulated += torch.count_nonzero(y == -1)
+        masked_tokens_accumulated += torch.count_nonzero(y == -1).item()
         if grad_batches_accumulated >= grad_acc_batches:
             scheduler.step()
             optimizer.zero_grad()
@@ -273,7 +288,7 @@ while checkpoint.tokens_seen < total_tokens:
         if (batch_idx+1)%validate_freq==0:
             train_loss = total_loss.item()/batches_accumulated
             train_ppl = math.exp(train_loss)
-            print(f"|{"TRAIN":^10}|{f"{format_number(checkpoint.tokens_seen)}/{format_number(total_tokens)}":^20}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|{round(scheduler.get_last_lr()[0], 8):^10}|")
+            print(f"|{"TRAIN":^10}|{f"{format_number(checkpoint.tokens_seen)}/{format_number(total_tokens)}" if total_tokens else f"{format_number(checkpoint.current_epoch+1)}/{format_number(total_epochs)}":^20}|{f"{batch_idx+1}/{len(train_loader)}":^10}|{round(train_loss, 5):^10}|{format_number(train_ppl):^20}|{f"{round(batches_accumulated/(perf_counter()-train_start_time)*batch_size*context_length/1000.0, 2)}k tokens/s":^15}|{round(scheduler.get_last_lr()[0], 8):^10}|")
             validation_start_time = perf_counter()
             validation_loss = evaluate(model=model,
                                        dataloader=validation_loader,
@@ -315,14 +330,22 @@ while checkpoint.tokens_seen < total_tokens:
             checkpoint.model_path = f"models/{run_name}_model.pt"
             checkpoint.optim_path = f"models/{run_name}_optim.pt"
             checkpoint.save(f"checkpoints/{run_name}_model.json")
+        if total_tokens:
+            if checkpoint.tokens_seen >= total_tokens:
+                break
+    checkpoint.current_epoch += 1
+    if total_epochs:
+        if checkpoint.current_epoch == total_epochs:
+            break
+    else:
         if checkpoint.tokens_seen >= total_tokens:
             break
-    checkpoint.current_epoch += 1
-    train_loader = DataLoader(dataset=train_data,
-                              batch_size=batch_size,
-                              shuffle=False,
-                              sampler=full_permutation,
-                              )
+    if isinstance(train_data, OpenWebText):
+        train_loader = DataLoader(dataset=train_data,
+                                batch_size=batch_size,
+                                shuffle=False,
+                                sampler=full_permutation,
+                                )
 
 model.load_state_dict(torch.load(f"models/{run_name}_best_model.pt", map_location=device))
 test_loss = evaluate(model=model,

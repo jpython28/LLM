@@ -30,9 +30,9 @@ def model_summary(model: nn.Module, show_parameters: bool=False):
     return summary
 
 def make_lr_scheduler(optimizer: torch.optim.Optimizer, num_steps: int, warmup: float, decay: float, final: float, peak_lr: float, start_step: int=-1):
-    assert warmup > 0 and warmup <= 1, "warmup must be proportion between 0 and 1"
-    assert decay > 0 and decay <= 1, "decay must be proportion between 0 and 1"
-    assert final > 0 and final <= 1, "final must be proportion between 0 and 1"
+    assert warmup >= 0 and warmup <= 1, "warmup must be proportion between 0 and 1"
+    assert decay >= 0 and decay <= 1, "decay must be proportion between 0 and 1"
+    assert final >= 0 and final <= 1, "final must be proportion between 0 and 1"
     warmup_steps = int(num_steps*warmup)
     decay_steps = int(num_steps*decay)
     stable_steps = num_steps-warmup_steps-decay_steps
@@ -136,8 +136,25 @@ def prepare_for_post_training(model_path: str, checkpoint_path: str, tokenizer_p
     embedding = model.embedding.weight
     new_embedding = torch.concat((embedding, torch.mean(embedding, dim=0).repeat((len(new_special_tokens), 1))), dim=0)
     assert new_embedding.shape == (model.vocab_size+len(new_special_tokens), model.d_model)
+    model.embedding.weight = nn.Parameter(new_embedding, requires_grad=True)
     model.vocab_size += len(new_special_tokens)
     checkpoint.config["model"]["vocab_size"] += len(new_special_tokens)
+    checkpoint.model_path = str(model_save_path)
+    checkpoint.optim_path = None
+    checkpoint.reset_for_post_train()
     checkpoint.save(str(checkpoint_save_path))
     torch.save(model.state_dict(), str(model_save_path))
     tokenizer.save(str(tokenizer_save_path))
+
+def chat_dict_to_str(chat_dict: list[dict], new_message: str, user_token="<|user|>", assistant_token="<|assistant|>", end_token="<|end|>"):
+    chat_text = ""
+    for message in chat_dict:
+        if message["role"] == "user":
+            chat_text += user_token+message["content"][0]["text"]+end_token
+        elif message["role"] == "assistant":
+            chat_text += assistant_token+message["content"][0]["text"]+end_token
+        else:
+            raise ValueError
+    chat_text += user_token+new_message+end_token+"<|assistant|>"
+    return chat_text
+        
